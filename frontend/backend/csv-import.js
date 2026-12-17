@@ -87,6 +87,10 @@ export function sniffCsv(buffer) {
   for (const [re, what] of FOREIGN_SIGNATURES.slice(0, 5)) {
     if (re.test(text)) throw new CsvRejected(415, `This is not a CSV file (contains ${what})`)
   }
+  // A planning sheet (dates, names, shift numbers) never needs < or >. Refusing
+  // them anywhere means no HTML, SVG or script fragment can ever be imported,
+  // however it is spelled or split across cells.
+  if (/[<>]/.test(text)) throw new CsvRejected(415, "The file contains < or >, which a planning sheet never needs")
   return text
 }
 

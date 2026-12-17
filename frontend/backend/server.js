@@ -36,6 +36,14 @@ app.use(express.json({ limit: "2mb", strict: true }))
 // checks. Every /api route registered below this line requires a signed-in user.
 installAuth(app, { pool })
 
+// Every numeric :id in a path must be a plain positive 32-bit integer. Anything
+// else ("1 OR 1=1", "abc", "-1", "1.5", huge numbers) is answered like an id
+// that does not exist, before any query runs.
+app.param("id", (req, res, next, id) => {
+  if (/^[1-9][0-9]{0,9}$/.test(id) && Number(id) <= 2147483647) return next()
+  res.status(404).json({ error: "Not found" })
+})
+
 // =====================
 // Utilities
 // =====================
@@ -1607,6 +1615,8 @@ app.delete("/api/dashboard/widgets/:id", async (req, res) => {
 // =====================
 // Server startup
 // =====================
+// Unknown /api paths: plain JSON 404 (Express's default page would echo the path back as HTML).
+app.use("/api", (req, res) => res.status(404).json({ error: "Not found" }))
 app.use(errorHandler)
 
 app.listen(PORT, HOST, () => {

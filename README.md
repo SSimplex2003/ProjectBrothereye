@@ -24,7 +24,9 @@ dashboard with stations, shift planning, cycle templates, alerts and history.
 - **CSV-only upload** with type, name, size and content checks; every other request body must be JSON;
   parameterised SQL everywhere
 - AI server requires a shared token on every route; no HTML pages, no source maps, no exposed files
-- Rate limits, strict security headers and CSP (`'self'` only), JSON audit log, cookie policy with no tracking
+- Nonce-based CSP (injected scripts never run), rate limits, strict headers, JSON audit log, cookie policy with no tracking
+- Attack test suites: SQL injection, XSS, account switching (forged/JWT cookies, identity headers), IDOR, CSRF,
+  prototype pollution and gateway spoofing - see [Testing](docs/development/testing.md)
 
 Account and session design modelled on the [WebAppSecurity](https://github.com/SSimplex2003/WebAppSecurity)
 reference project.

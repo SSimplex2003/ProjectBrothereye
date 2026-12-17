@@ -24,6 +24,7 @@ restart. Do not rotate `PROD_DB_PASSWORD` this way: the database keeps the old o
 |---|---|---|
 | `GATEWAY_HOST` | `127.0.0.1` | Bind address. `start-prod.ps1 -Lan` sets `0.0.0.0`. |
 | `GATEWAY_PORT` | `8443` | HTTPS port (`443` with `-Lan`). |
+| `GATEWAY_HOSTS` | *(empty)* | Extra host names the gateway answers to, comma-separated. The names in the certificate are always allowed; any other `Host` gets `421`. |
 | `TLS_KEY` / `TLS_CERT` | `certs/server.key` / `certs/server.crt` | PEM key and certificate (`ops\new-certs.ps1`). |
 | `BACKEND_URL` | `http://127.0.0.1:3001` | Where `/api/*` is relayed. |
 | `NODE_ENV` | `development` | `production` serves the built dashboard and always sends HSTS. |

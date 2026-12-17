@@ -58,7 +58,7 @@ The CSV endpoint checks, in this order (`backend/csv-import.js`):
 | Size | at most 1 MB (the body parser stops reading beyond that) | `413` |
 | Signature sniffing | the start of the file must not look like XML, HTML/SVG, PHP (`<?php`, `<?=`), a script, a shebang, PDF, Windows/ELF executable, ZIP/Office, gzip, an image or JSON | `415` |
 | Encoding | valid UTF-8, no NUL or other control bytes | `415` |
-| Content | no `<?php`, `<?=`, `<script`, `<?xml` or HTML tags anywhere in the file | `415` |
+| Content | no `<?php`, `<?=`, `<script` or `<?xml` anywhere, and no `<` or `>` character at all (a planning sheet never needs them), so no HTML, SVG or script fragment can be imported | `415` |
 | Structure | RFC 4180 CSV (quoted fields, `""` escapes); a stray quote is an error; at most 5,000 rows | `400` / `413` |
 | Header | must contain `date` and `station` columns (`operator`, `shift number` optional) | `400` |
 | Each row | ISO date that exists, station 1-100 characters, operator up to 100, shift number 1-9 | row skipped, reported |

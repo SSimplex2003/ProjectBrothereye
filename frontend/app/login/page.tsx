@@ -10,13 +10,9 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { useAuth } from "@/components/auth-provider"
 import { ApiError, getAuthConfig, login, register, type AuthConfig } from "@/lib/auth-client"
+import { safeNext } from "@/lib/safe-next"
 
 /** Only same-site relative paths are allowed as a post-login destination (no open redirect). */
-function safeNext(value: string | null) {
-  if (!value || !value.startsWith("/") || value.startsWith("//") || value.startsWith("/\\")) return "/dashboard"
-  if (value === "/" || value.startsWith("/login")) return "/dashboard"
-  return value
-}
 
 function LoginCard() {
   const router = useRouter()

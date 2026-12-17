@@ -47,6 +47,7 @@ export function installAuth(app, { pool }) {
 
   app.use(cookieParser)
   app.use("/api", apiRateLimit)
+  app.use("/api", contentTypeGuard, jsonShapeGuard)
   app.use(crossSiteGuard(authConfig.publicOrigins))
   app.use(loadSession(sessions))
 
@@ -54,7 +55,7 @@ export function installAuth(app, { pool }) {
   app.use("/api/users", createUsersRouter({ pool, sessions }))
 
   app.use("/api", (req, res, next) => (PUBLIC_API_PATHS.has(req.path) ? next() : requireAuth(req, res, next)))
-  app.use("/api", requireCsrf, requireWriteRole, contentTypeGuard)
+  app.use("/api", requireCsrf, requireWriteRole)
 
   // Housekeeping: drop expired sessions every 10 minutes.
   setInterval(() => {
@@ -69,7 +70,7 @@ export function installAuth(app, { pool }) {
 // else; any other body type (XML, multipart, form posts, PHP, octet-stream ...)
 // is refused before a handler ever sees it.
 const CSV_UPLOAD_PATHS = new Set(["/planning/import-csv"])
-function contentTypeGuard(req, res, next) {
+export function contentTypeGuard(req, res, next) {
   const hasBody = Number(req.headers["content-length"] || 0) > 0 || req.headers["transfer-encoding"] !== undefined
   if (!hasBody) return next()
   const type = String(req.headers["content-type"] || "").split(";")[0].trim().toLowerCase()
@@ -91,4 +92,24 @@ export function errorHandler(err, req, res, _next) {
 export async function ensureAuthSchema(pool) {
   for (const file of SCHEMA_FILES) await pool.query(fs.readFileSync(file, "utf8"))
   console.log("[Auth] Schema ready (users, auth_sessions, camera ownership)")
+}
+
+// JSON bodies: refuse keys that could reach an object's prototype if a handler
+// ever merged the body into another object (__proto__, constructor, prototype),
+// and absurdly deep nesting. No legitimate request needs either.
+const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"])
+const MAX_DEPTH = 8
+export function jsonShapeGuard(req, res, next) {
+  if (req.body === undefined || req.body === null || typeof req.body !== "object") return next()
+  const stack = [[req.body, 1]]
+  while (stack.length) {
+    const [value, depth] = stack.pop()
+    if (depth > MAX_DEPTH) return res.status(400).json({ error: "Malformed JSON body" })
+    for (const key of Object.keys(value)) {
+      if (FORBIDDEN_KEYS.has(key)) return res.status(400).json({ error: "Malformed JSON body" })
+      const child = value[key]
+      if (child !== null && typeof child === "object") stack.push([child, depth + 1])
+    }
+  }
+  next()
 }

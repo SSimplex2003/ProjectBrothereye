@@ -418,8 +418,10 @@ export function createUsersRouter({ pool, sessions }) {
   // PATCH /api/users/:id  { role?, is_active? }
   router.patch("/:id", async (req, res, next) => {
     try {
-      const id = Number.parseInt(req.params.id, 10)
-      if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: "Invalid user id" })
+      if (!/^[1-9][0-9]{0,9}$/.test(req.params.id) || Number(req.params.id) > 2147483647) {
+        return res.status(404).json({ error: "User not found" })
+      }
+      const id = Number(req.params.id)
       if (id === req.user.id) {
         return res.status(400).json({ error: "You cannot change your own role or status. Ask another admin." })
       }

@@ -32,12 +32,14 @@ strict headers, JSON audit log, TOTP), translated to Express and Next.js.
 | T1 | Password guessing and credential stuffing | Per-IP and per-email login limits; Argon2id; one generic error; optional TOTP; production accounts need admin approval before first sign-in. |
 | T2 | Logging in as someone else | Only a correct password (plus TOTP code when enabled) creates a session. Session ids are 256-bit random, stored only as SHA-256 hashes, rotated at login, `HttpOnly` + `Secure` + `__Host-` + `SameSite=Strict`. All SQL is parameterised (see [Access control](access-control.md#sql-injection)), so the login query cannot be rewritten. |
 | T3 | Cross-site request forgery | `SameSite=Strict`; synchronizer token on every write; double-submit token for login/registration; `Origin` must equal the gateway's own origin; `Sec-Fetch-Site` other than `same-origin` (or `none`) is refused; no CORS at all. |
-| T4 | Cross-site scripting | React escapes all data; CSP `'self'` only; the session cookie is unreadable from JavaScript. |
+| T4 | Cross-site scripting | React escapes all data; no HTML sinks in the code (`static-scan.mjs`); per-response nonce CSP, so injected scripts, event handlers and `javascript:` URLs do not run; API answers JSON with `nosniff`; the session cookie is unreadable from JavaScript; the CSV import refuses `<` and `>`. |
 | T5 | Seeing another user's cameras | Every camera query is filtered by `owner_user_id`; another user's camera answers 404 everywhere (list, details, video, snapshot, RTSP, events, stations). |
 | T6 | Privilege escalation | Roles checked on the server per request; strict body validation (`role` on registration is rejected); admins cannot change their own role; role/status changes end the target's sessions; dashboard widgets are scoped to the signed-in user, never a client-supplied id. |
 | T7 | Malicious uploads (PHP shells, XML/XXE, scripts, binaries) | One upload endpoint, CSV only: `text/csv` content type, plain `.csv` name, 1 MB, content sniffed for other formats, strict parser, formula-injection cells refused, never written to disk. Every other endpoint refuses non-JSON bodies with 415. |
 | T8 | Eavesdropping on the LAN | TLS 1.3 only, ECDSA P-256 certificate from a name-constrained local CA, HSTS. Internal hops are on loopback and never cross the network. |
 | T9 | Probing internal services | They bind to 127.0.0.1; `ops\firewall.ps1` blocks their ports as a second layer. The AI server has no HTML pages and requires a token. |
+| T13 | Host-header spoofing / DNS rebinding | The gateway only answers to the names in its certificate (`421` otherwise) and overwrites `X-Forwarded-*`. |
+| T14 | Forged tokens and identity headers (JWT, `X-User-Id`, ...) | There are no tokens to forge: the only credential is the random session id, looked up by its SHA-256 on the server. Bearer tokens, other cookie names, identity headers and `user_id` parameters are ignored. |
 | T10 | Information leakage | Generic errors with a request id; no stack traces to clients; no `X-Powered-By`; no source maps; `no-store` on the API; no analytics, CDNs or external fonts. |
 | T11 | SSRF through the RTSP transcoder | The URL comes from the owner's camera record, never from the request, and must be `rtsp(s)://` or `http(s)://`. |
 | T12 | Clickjacking | `frame-ancestors 'none'` and `X-Frame-Options: DENY`. |
@@ -45,8 +47,8 @@ strict headers, JSON audit log, TOTP), translated to Express and Next.js.
 ## Known limitations
 
 1. **Rate limits live in process memory.** They reset when the API restarts and are not shared between processes.
-2. **The CSP allows inline scripts** (`'unsafe-inline'`), because Next.js injects inline bootstrap scripts and no nonce
-   is set up. Scripts from any other origin, `eval` (production), plugins and framing are still blocked.
+2. **The CSP allows inline style attributes** (`style-src 'unsafe-inline'`), which React and Radix need. Scripts are
+   nonce-only; styles cannot run code, but injected CSS could still change how a page looks.
 3. **Registration reveals whether an email has an account** (`409`). Turn registration off
    (`ALLOW_REGISTRATION=false`) once everyone has an account.
 4. **There is no password reset** (self-service or by an admin). See [Account recovery](authentication.md#account-recovery).

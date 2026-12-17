@@ -33,6 +33,9 @@ owner's own camera on the Cameras page) or the database.
 ## The gateway (`frontend/server.mjs`)
 
 - `https.createServer` with `minVersion: "TLSv1.3"`. TLS 1.2 and older are refused during the handshake.
+- The `Host` header must be one of the names in the gateway's certificate (or `GATEWAY_HOSTS`), otherwise `421
+  Misdirected Request`. That stops DNS-rebinding and forged-Host tricks before a page or the API runs.
+- Only `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE` and `OPTIONS` are served; `TRACE` and others get `405`.
 - Requests for dotfiles (`.env`, `.git/…`), source maps, and server-side script, config, key or backup
   extensions (`.php`, `.asp`, `.jsp`, `.cgi`, `.sh`, `.ps1`, `.sql`, `.bak`, `.pem`, …) are answered `404` before
   anything else runs. So are source-like files (`.js`, `.ts`, `.json`, `.md`, `.csv`, `.xml`, …) outside Next's

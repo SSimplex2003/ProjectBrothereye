@@ -53,6 +53,51 @@ cd frontend/backend; $env:NODE_EXTRA_CA_CERTS="..\..\certs\ca.crt"; node tests/a
 
 It prints `PASS` / `FAIL` per check and exits with code 1 if anything failed.
 
+## Attack suite
+
+`frontend/backend/tests/attacks.e2e.mjs` attacks a running BrotherEye the way an intruder would. It ports the test
+cases of the [WebAppSecurity](https://github.com/SSimplex2003/WebAppSecurity) reference suite (`ST-SQLI`, `ST-XSS`,
+`ST-CSRF`, `ST-AC`, `ST-ERR`, session tests) to BrotherEye's routes and adds BrotherEye-specific ones - 231 checks
+through the gateway:
+
+| Area | What is tried |
+|---|---|
+| SQL injection | The reference payloads (`' OR '1'='1`, `'; DROP TABLE users; --`, `UNION SELECT ...`, `xp_cmdshell`, comment tricks) as login emails and passwords, registration emails (then used again: second-order), station fields, query strings and path ids (`1 OR 1=1`, `abc`, `-1`, `2147483648`, ...). Afterwards: no session for the attacker, payloads stored verbatim, tables intact (checked in the database too). |
+| XSS | 14 payloads (`<script>`, `<img onerror>`, `<svg onload>`, `javascript:` links, template syntax, entity-encoded tags, ...) stored and read back as inert JSON with `nosniff`; camera names refused; 12 dangerous URL schemes refused for cameras and stations; validation errors and unknown paths do not echo input; CSV with HTML refused; on pages, every `<script>` carries the response's nonce, the nonce changes every time, `script-src` has no `unsafe-inline`, and `?next=<script>` is not reflected. |
+| Switching accounts | Forged session cookies (random, empty, 4 KB, SQL, JSON claiming admin, JWT `alg=none`, JWT HS256 signed with guessed secrets, a real id with one character changed, the **SHA-256 stored in the database**, upper-cased); bearer/basic tokens and other cookie names; the real id under the non-`__Host-` name; duplicate cookies; identity headers (`X-User-Id`, `X-Role`, `X-Forwarded-User`, `X-Original-URL`, ...) and `user_id` parameters on a low-privilege session; CSRF token swapped between users; self-promotion, mass assignment, method-override headers; replaying a logged-out session; sessions of deactivated or re-roled users; ids are 256-bit and stored hashed. |
+| Access control | Another user's camera: read, change, delete, enumerate ids, video/snapshot/RTSP/events, owner fields in the body, filter parameters; widgets of another user; 25 protected routes without a session. |
+| Errors and input | `__proto__` / `constructor.prototype` pollution, deep nesting, malformed and over-size JSON, wrong value types, duplicate keys, XML/XXE, form and PHP content types: generic answers, never SQL, stack traces or file paths. |
+| Gateway | Forged `Host` (DNS rebinding) → `421`; `TRACE` and friends refused; spoofed `X-Forwarded-Host`; spoofed `X-Forwarded-For` / `X-Real-IP` / `Forwarded` cannot dodge the per-IP login limit. |
+
+Run it like the security suite (empty database, fresh API):
+
+```powershell
+cd frontend/backend; $env:NODE_EXTRA_CA_CERTS="..\..\certs\ca.crt"; node tests/attacks.e2e.mjs https://localhost:8443
+```
+
+With `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER` and `DB_PASSWORD` set to the API's database it also checks the
+database directly (payloads stored verbatim, tables intact, only session-id hashes stored). Against the API alone
+(`http://127.0.0.1:3001`, `COOKIE_SECURE=false`) the gateway checks are skipped.
+
+The suite uses exactly the registration allowance (10 per IP per hour) and most of the login-failure allowance,
+so run it on a freshly started API.
+
+## Static scan
+
+`frontend/backend/tests/static-scan.mjs` needs no server:
+
+```powershell
+node frontend/backend/tests/static-scan.mjs
+```
+
+- no HTML or code sinks in the dashboard (`dangerouslySetInnerHTML`, `innerHTML`, `eval`, `new Function`,
+  `document.write`, string timers, `javascript:` URLs, ...), and the page CSP is nonce-based;
+- every SQL string in the API interpolates only placeholder numbers or the fixed column list, never values, and the
+  AI server never builds SQL with f-strings, `%`, `.format` or `+`;
+- `lib/safe-next.ts` keeps same-site paths and refuses 25 open-redirect tricks (`//evil`, `/\evil`, tab/newline
+  tricks, `javascript:`, ...);
+- no private keys, real camera credentials or secret values in tracked source.
+
 ## AI server access control
 
 `AI/tests/test_server_auth.py` builds the Flask app without models or cameras and checks that every route

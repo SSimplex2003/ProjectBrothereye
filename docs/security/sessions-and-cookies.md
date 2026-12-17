@@ -101,15 +101,17 @@ The dashboard and the API share one origin, so the API has no CORS middleware at
 
 For every request to the backend, in this order (`frontend/backend/auth/index.js`):
 
-0. The gateway: TLS, path filter, fresh `X-Forwarded-*` headers
+0. The gateway: TLS 1.3, allowed `Host` names and methods, path filter, fresh `X-Forwarded-*` headers
 1. Request id (`X-Request-ID`) and security headers
 2. JSON body parsing (2 MB limit)
 3. (no CORS)
 4. Cookie parsing
 5. General per-IP rate limit (`/api/*`)
-6. Cross-site guard (non-`GET`)
-7. Session lookup (sets `req.user`)
-8. `/api/auth/*` and `/api/users/*` routes, with their own checks
-9. Everything else under `/api`: session required (except `GET /api/health`), then CSRF token for writes,
-   then operator-or-admin role for writes, then the content-type check (`application/json`, or `text/csv` on the
-   CSV import; anything else `415`)
+6. Content-type check (`application/json`, or `text/csv` on the CSV import; anything else `415`) and JSON shape
+   check (`__proto__`/`constructor`/`prototype` keys, nesting deeper than 8: `400`)
+7. Cross-site guard (non-`GET`)
+8. Session lookup (sets `req.user`)
+9. `/api/auth/*` and `/api/users/*` routes, with their own checks
+10. Everything else under `/api`: session required (except `GET /api/health`), then CSRF token for writes,
+    then operator-or-admin role for writes; numeric `:id` path parameters must be positive 32-bit integers
+11. Unknown `/api` path: JSON `404`

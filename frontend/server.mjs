@@ -11,6 +11,7 @@
 // loopback only; set GATEWAY_HOST (e.g. 0.0.0.0 or a LAN address) to serve other
 // machines - see docs/deployment/production.md.
 
+import { X509Certificate } from "node:crypto"
 import fs from "node:fs"
 import http from "node:http"
 import https from "node:https"
@@ -94,8 +95,42 @@ const tls = {
   minVersion: "TLSv1.3", // browsers only: no reason to accept anything older
 }
 
+// Host names this gateway answers to: exactly the names in its certificate
+// (localhost, this computer, 127.0.0.1, ::1, and any -Names given to
+// new-certs.ps1), plus GATEWAY_HOSTS. Anything else - a DNS-rebinding domain, a
+// forged Host header - gets 421 before a page or the API sees it, so the Host
+// value forwarded to the API (and used for its same-origin check) is always ours.
+const ALLOWED_HOSTS = new Set(
+  [
+    ...new X509Certificate(tls.cert).subjectAltName
+      .split(/,\s*/)
+      .map((n) => n.replace(/^(DNS|IP Address):/, "")),
+    ...(process.env.GATEWAY_HOSTS || "").split(","),
+  ]
+    .map((n) => normaliseHost(n.trim()))
+    .filter(Boolean),
+)
+
+function normaliseHost(host) {
+  let h = String(host || "").toLowerCase()
+  if (h.startsWith("[")) h = h.slice(1, h.indexOf("]")) // [::1]:8443 -> ::1
+  else if (h.split(":").length === 2) h = h.split(":")[0] // name:8443 -> name
+  if (h === "0:0:0:0:0:0:0:1") h = "::1"
+  return h
+}
+
+const ALLOWED_METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
+
 let handle
 const server = https.createServer(tls, (req, res) => {
+  if (!ALLOWED_METHODS.has(req.method)) {
+    res.writeHead(405, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store", ...securityHeaders })
+    return res.end("Method not allowed")
+  }
+  if (!ALLOWED_HOSTS.has(normaliseHost(req.headers.host))) {
+    res.writeHead(421, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store", ...securityHeaders })
+    return res.end("Misdirected request")
+  }
   let pathname
   try {
     pathname = decodeURIComponent(new URL(req.url || "/", "https://gateway").pathname)

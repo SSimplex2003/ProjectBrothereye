@@ -1,31 +1,12 @@
 /** @type {import('next').NextConfig} */
 
-const isDev = process.env.NODE_ENV !== "production"
 
-// Everything the page loads comes from its own origin: the HTTPS gateway serves
-// the pages, the API (/api/*) and, through the API, camera video. So the policy
-// is 'self' only - no other host, port or scheme is reachable from a page.
-const contentSecurityPolicy = [
-  "default-src 'self'",
-  // Next.js injects inline bootstrap scripts; dev mode also needs eval for fast refresh.
-  `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ""}`,
-  "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob:",
-  "font-src 'self'",
-  // Dev only: the hot-reload websocket on the same host.
-  `connect-src 'self'${isDev ? " wss:" : ""}`,
-  "media-src 'self'",
-  "worker-src 'self' blob:",
-  "manifest-src 'self'",
-  "object-src 'none'",
-  "base-uri 'none'",
-  "form-action 'self'",
-  "frame-ancestors 'none'",
-  "upgrade-insecure-requests",
-].join("; ")
+// Pages get a stricter, per-request nonce policy from proxy.ts. This fixed
+// policy covers what proxy.ts does not run for (build chunks, the icon): it
+// allows no script at all, since those responses are never HTML.
+const staticContentSecurityPolicy = "default-src 'none'; img-src 'self'; style-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 
 const securityHeaders = [
-  { key: "Content-Security-Policy", value: contentSecurityPolicy },
   { key: "X-Content-Type-Options", value: "nosniff" },
   { key: "X-Frame-Options", value: "DENY" },
   { key: "Referrer-Policy", value: "no-referrer" },
@@ -46,7 +27,11 @@ const nextConfig = {
     unoptimized: true,
   },
   async headers() {
-    return [{ source: "/:path*", headers: securityHeaders }]
+    return [
+      { source: "/:path*", headers: securityHeaders },
+      { source: "/_next/static/:path*", headers: [{ key: "Content-Security-Policy", value: staticContentSecurityPolicy }] },
+      { source: "/icon.svg", headers: [{ key: "Content-Security-Policy", value: staticContentSecurityPolicy }] },
+    ]
   },
 }
 

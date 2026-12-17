@@ -9,6 +9,10 @@ import { CookieNotice } from "@/components/cookie-notice"
 import { Toaster } from "@/components/ui/toaster"
 import "./globals.css"
 
+// Rendered per request so every page carries that request's CSP nonce
+// (proxy.ts); a page prerendered at build time could not.
+export const dynamic = "force-dynamic"
+
 export const metadata: Metadata = {
   title: { default: "BrotherEye", template: "%s · BrotherEye" },
   description: "Computer-vision operator monitoring for the factory floor. Runs entirely on your own network.",
