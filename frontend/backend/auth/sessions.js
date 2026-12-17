@@ -29,13 +29,14 @@ export function createSessionStore(pool) {
       `UPDATE auth_sessions s
           SET last_seen = NOW()
          FROM users u
+         JOIN organizations o ON o.id = u.organization_id
         WHERE s.id_hash = $1
           AND u.id = s.user_id
           AND u.is_active = TRUE
           AND s.last_seen  > NOW() - make_interval(secs => $2)
           AND s.created_at > NOW() - make_interval(secs => $3)
         RETURNING s.id_hash, s.csrf_token, s.created_at, s.user_id,
-                  u.email, u.role, u.totp_enabled`,
+                  u.email, u.role, u.totp_enabled, u.organization_id, o.name AS organization_name`,
       [idHash, idle, absolute],
     )
     if (!rows.length) {
@@ -45,7 +46,14 @@ export function createSessionStore(pool) {
     const r = rows[0]
     return {
       session: { idHash: r.id_hash, csrfToken: r.csrf_token, createdAt: r.created_at },
-      user: { id: r.user_id, email: r.email, role: r.role, mfa_enabled: r.totp_enabled },
+      user: {
+        id: r.user_id,
+        email: r.email,
+        role: r.role,
+        mfa_enabled: r.totp_enabled,
+        organization_id: r.organization_id,
+        organization_name: r.organization_name,
+      },
     }
   }
 

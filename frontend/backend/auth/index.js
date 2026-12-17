@@ -31,7 +31,7 @@ export { authConfig }
 const PUBLIC_API_PATHS = new Set(["/health"])
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
-const SCHEMA_FILES = ["005_auth.sql", "006_camera_owner.sql"].map((f) => path.join(__dirname, "..", "..", "scripts", f))
+const SCHEMA_FILES = ["005_auth.sql", "006_camera_owner.sql", "007_organizations.sql"].map((f) => path.join(__dirname, "..", "..", "scripts", f))
 
 /** Middleware that must run before body parsing and CORS. */
 export function installEarlyMiddleware(app) {

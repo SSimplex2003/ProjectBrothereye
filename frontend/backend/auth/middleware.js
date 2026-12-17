@@ -113,21 +113,28 @@ export function requireCsrf(req, res, next) {
   next()
 }
 
-const ROLE_RANK = { viewer: 1, operator: 2, admin: 3 }
+// Two roles. The administrator is the organization's owner (the account that
+// registered it) and the only account that can change anything; viewers read.
+const ROLE_RANK = { viewer: 1, admin: 2 }
 
 export function requireRole(minRole) {
   return (req, res, next) => {
     if (!req.user) return res.status(401).json({ error: "Authentication required" })
     if ((ROLE_RANK[req.user.role] ?? 0) < ROLE_RANK[minRole]) {
       audit(req, "access_denied", { outcome: "blocked", user_id: req.user.id, role: req.user.role, method: req.method, path: req.path })
-      return res.status(403).json({ error: "Your role does not allow this action" })
+      return res.status(403).json({ error: "Only your organization's administrator can do this" })
     }
     next()
   }
 }
 
-/** Viewers may read everything; creating, changing or deleting needs operator or admin. */
+// A viewer's own dashboard layout is theirs to arrange; everything else is the
+// organization's data, which only the administrator may change.
+const PERSONAL_WRITE_PATHS = /^\/dashboard\/widgets(\/|$)/
+
+/** Viewers may read everything in their organization; any change needs the administrator. */
 export function requireWriteRole(req, res, next) {
   if (SAFE_METHODS.has(req.method)) return next()
-  return requireRole("operator")(req, res, next)
+  if (PERSONAL_WRITE_PATHS.test(req.path)) return next()
+  return requireRole("admin")(req, res, next)
 }

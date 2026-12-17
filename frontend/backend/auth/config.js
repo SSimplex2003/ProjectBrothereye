@@ -59,11 +59,28 @@ export const authConfig = {
   sessionCookieName: cookieSecure ? "__Host-be_sid" : "be_sid",
   csrfCookieName: cookieSecure ? "__Host-be_csrf" : "be_csrf",
 
-  // Registration: the very first account can always be created (it becomes admin).
+  // Registration creates a new, empty organization whose registrant is its only
+  // administrator. ALLOW_REGISTRATION=false closes sign-up for new organizations
+  // (existing organizations can still invite viewers).
   allowRegistration: bool("ALLOW_REGISTRATION", true),
-  // New accounts (after the first administrator) start deactivated until an
-  // administrator switches them on in Users. On by default in production.
-  registrationNeedsApproval: bool("REGISTRATION_REQUIRES_APPROVAL", isProduction),
+
+  // Viewer invitations: single-use links sent by email, valid for this long.
+  inviteTtlHours: int("INVITE_TTL_HOURS", 72),
+  // Base URL used in invitation links (e.g. https://brothereye.example.com).
+  // Unset: the origin the administrator used, as reported by the gateway.
+  appUrl: (env.APP_URL || "").replace(/\/+$/, ""),
+  // Outgoing mail for invitations. Without SMTP_HOST, nothing is sent and the
+  // administrator is shown the link to pass on themselves.
+  smtp: {
+    host: env.SMTP_HOST || "",
+    port: int("SMTP_PORT", 587),
+    secure: bool("SMTP_SECURE", false), // true = implicit TLS (465); false = STARTTLS required
+    user: env.SMTP_USER || "",
+    password: env.SMTP_PASSWORD || "",
+    from: env.SMTP_FROM || "",
+    // TLS 1.3 by default; SMTP_TLS_MIN_VERSION=TLSv1.2 only for a server that cannot do 1.3.
+    tlsMinVersion: env.SMTP_TLS_MIN_VERSION === "TLSv1.2" ? "TLSv1.2" : "TLSv1.3",
+  },
 
   // Password policy (length-based, NIST SP 800-63B style - no composition rules).
   passwordMinLength: 12,
@@ -75,6 +92,8 @@ export const authConfig = {
     loginPerEmail: { max: int("RATE_LOGIN_EMAIL_MAX", 5), windowSeconds: 15 * 60 },
     registerPerIp: { max: int("RATE_REGISTER_IP_MAX", 10), windowSeconds: 60 * 60 },
     sensitivePerUser: { max: 5, windowSeconds: 15 * 60 },
+    invitesPerUser: { max: int("RATE_INVITES_MAX", 20), windowSeconds: 60 * 60 },
+    inviteTokenPerIp: { max: int("RATE_INVITE_TOKEN_IP_MAX", 20), windowSeconds: 15 * 60 },
     apiPerIp: { max: int("RATE_API_PER_MIN", 1000), windowSeconds: 60 },
   },
 

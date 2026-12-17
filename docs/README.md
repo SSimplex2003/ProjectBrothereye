@@ -21,4 +21,4 @@ Start with **Getting started** if you are running BrotherEye for the first time.
 | `ai/` | [Training guide](ai/training.md) | Building the dataset and training the tool and action classifiers |
 | `integrations/` | [Cameras](integrations/cameras.md) | USB, RTSP and HTTP sources, RTSP URL patterns, ownership |
 | | [n8n](integrations/n8n.md) | Optional webhook forwarding of activity events |
-| `development/` | [Testing](development/testing.md) | Security suite, attack suite (SQLi, XSS, account switching, IDOR), static scan, AI server auth test, model evaluation |
+| `development/` | [Testing](development/testing.md), [Organizations (work in progress)](development/organizations-wip.md) | Security suite, attack suite (SQLi, XSS, account switching, IDOR), static scan, AI server auth test, model evaluation |
