@@ -31,7 +31,7 @@ export function StreamImage({ src, alt, className, onError, onLoad }: StreamImag
   if (hasError) {
     return (
       <div className={cn(
-        "flex flex-col items-center justify-center bg-slate-900 text-slate-500",
+        "flex flex-col items-center justify-center bg-[#08090b] text-muted-foreground",
         className
       )}>
         <VideoOff className="h-12 w-12 mb-2" />
@@ -41,10 +41,10 @@ export function StreamImage({ src, alt, className, onError, onLoad }: StreamImag
   }
 
   return (
-    <div className={cn("relative bg-slate-900", className)}>
+    <div className={cn("relative bg-[#08090b]", className)}>
       {isLoading && (
-        <div className="absolute inset-0 flex items-center justify-center bg-slate-900">
-          <div className="h-8 w-8 animate-spin rounded-full border-2 border-slate-600 border-t-primary" />
+        <div className="absolute inset-0 flex items-center justify-center bg-[#08090b]">
+          <div className="h-8 w-8 animate-spin rounded-full border-2 border-border border-t-primary" />
         </div>
       )}
       {/* eslint-disable-next-line @next/next/no-img-element */}

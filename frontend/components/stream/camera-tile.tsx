@@ -29,13 +29,13 @@ function getActivityBadgeColor(activity: string): string {
   switch (activity.toLowerCase()) {
     case "work":
     case "working":
-      return "bg-teal-500"
+      return "bg-status-working"
     case "break":
-      return "bg-amber-500"
+      return "bg-status-break"
     case "moving":
-      return "bg-blue-500"
+      return "bg-status-idle"
     default:
-      return "bg-gray-500"
+      return "bg-muted-foreground"
   }
 }
 
@@ -56,7 +56,7 @@ export function CameraTile({ camera, latestActivity, onClick, onDelete }: Camera
   return (
     <>
       <div
-        className="relative aspect-video bg-slate-900 rounded-lg overflow-hidden cursor-pointer group border border-slate-700 hover:border-slate-600 transition-colors"
+        className="relative aspect-video bg-[#08090b] rounded-lg overflow-hidden cursor-pointer group border border-border hover:border-primary/60 transition-colors"
         onClick={onClick}
         onMouseEnter={() => setIsHovered(true)}
         onMouseLeave={() => setIsHovered(false)}
@@ -87,7 +87,7 @@ export function CameraTile({ camera, latestActivity, onClick, onDelete }: Camera
 
         {/* FPS Counter (bottom-right) */}
         {camera.connected && camera.fps > 0 && (
-          <div className="absolute bottom-2 right-2 px-1.5 py-0.5 bg-black/60 backdrop-blur-sm rounded text-xs text-slate-300">
+          <div className="absolute bottom-2 right-2 px-1.5 py-0.5 bg-black/60 backdrop-blur-sm rounded text-xs text-[#e8e6e1]">
             {camera.fps.toFixed(1)} FPS
           </div>
         )}

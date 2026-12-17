@@ -1,108 +1,111 @@
-Set-Location $PSScriptRoot
-
-# Starts everything the app needs for a local POC run:
-#   1. The Postgres container the AI backend and the frontend's API share
-#   2. Database migrations (frontend/scripts/run-migrations.js)
-#   3. The Python AI backend (AI/server.py)
-#   4. The frontend's Next.js app + its Express API (frontend, dev:all)
-# Ctrl+C stops everything that was started here.
+# start-all.ps1 - BrotherEye for development (hot reload).
+#
+#   https://localhost:8443  <- the only port; open this in the browser
+#
+# What it does:
+#   1. Creates .secrets\brothereye.env (AUTH_SECRET, AI_SERVER_TOKEN) and the
+#      local CA + TLS certificate (certs\) on first run.
+#   2. Starts Postgres in Docker, published on 127.0.0.1 only, and migrates it.
+#   3. Starts the AI server (127.0.0.1:5000, token required), the API
+#      (127.0.0.1:3001) and the HTTPS gateway with Next.js in dev mode.
+# Nothing listens on a network interface other than loopback. For a production
+# run (optimised build, HSTS, approval for new accounts, optional LAN access)
+# use start-prod.ps1.
+# Ctrl+C stops everything started here (the database container keeps running).
 
 $ErrorActionPreference = "Stop"
+Set-Location $PSScriptRoot
+. (Join-Path $PSScriptRoot "ops\common.ps1")
 $frontendDir = Join-Path $PSScriptRoot "frontend"
+$backendDir  = Join-Path $frontendDir "backend"
 
 Write-Host ""
-Write-Host "==== BrotherEye - starting everything ====" -ForegroundColor Cyan
+Write-Host "==== BrotherEye - development ====" -ForegroundColor Cyan
 Write-Host ""
+
+Initialize-BrotherEyeSecrets
+Import-BrotherEyeSecrets
+Assert-BrotherEyeCerts
 
 # ---------------------------------------------------------------------------
-# 1. Database container (factory-manager-db, Postgres 17-alpine)
+# Database (factory-manager-db, Postgres 17) - loopback only
 # ---------------------------------------------------------------------------
 $containerName = "factory-manager-db"
-$dbUser     = "postgres"
-$dbPassword = "mysecretpassword"
-$dbName     = "factory_manager"
-$dbPort     = "5432"
+$env:DB_HOST = "127.0.0.1"
+$env:DB_PORT = "5432"
+$env:DB_USER = "postgres"
+$env:DB_NAME = "factory_manager"
+if (-not $env:DB_PASSWORD) { $env:DB_PASSWORD = "mysecretpassword" } # dev only, never reachable off this machine
+$env:PG_DSN = "postgresql://$($env:DB_USER):$($env:DB_PASSWORD)@127.0.0.1:$($env:DB_PORT)/$($env:DB_NAME)"
 
 $dockerAvailable = $false
-try { docker --version | Out-Null; $dockerAvailable = $true } catch {}
+try { docker info 2>$null | Out-Null; $dockerAvailable = ($LASTEXITCODE -eq 0) } catch {}
 
 if (-not $dockerAvailable) {
-    Write-Host "[db] Docker not found - skipping database setup. Make sure Postgres is reachable at localhost:$dbPort." -ForegroundColor Yellow
+    Write-Host "[db] Docker is not running - make sure Postgres is reachable at 127.0.0.1:$($env:DB_PORT)." -ForegroundColor Yellow
 } else {
     $exists  = docker ps -a --format "{{.Names}}" | Where-Object { $_ -eq $containerName }
     $running = docker ps      --format "{{.Names}}" | Where-Object { $_ -eq $containerName }
-
     if (-not $exists) {
-        Write-Host "[db] Creating Postgres container '$containerName'..." -ForegroundColor Yellow
+        Write-Host "[db] Creating Postgres container '$containerName' (127.0.0.1:$($env:DB_PORT))..." -ForegroundColor Yellow
         docker run -d `
             --name $containerName `
-            -e POSTGRES_USER=$dbUser `
-            -e POSTGRES_PASSWORD=$dbPassword `
-            -e POSTGRES_DB=$dbName `
-            -p "${dbPort}:5432" `
+            -e POSTGRES_USER=$($env:DB_USER) `
+            -e POSTGRES_PASSWORD=$($env:DB_PASSWORD) `
+            -e POSTGRES_DB=$($env:DB_NAME) `
+            -p "127.0.0.1:$($env:DB_PORT):5432" `
             -v "${containerName}-data:/var/lib/postgresql/data" `
+            --security-opt no-new-privileges `
             postgres:17-alpine | Out-Null
-        Write-Host "[db] Waiting for Postgres to accept connections..." -ForegroundColor Gray
         Start-Sleep -Seconds 8
     } elseif (-not $running) {
-        Write-Host "[db] Starting existing container '$containerName'..." -ForegroundColor Yellow
         docker start $containerName | Out-Null
         Start-Sleep -Seconds 3
-    } else {
-        Write-Host "[db] '$containerName' already running." -ForegroundColor Green
     }
+    Test-DbPortBinding $containerName
 
     Write-Host "[db] Running migrations..." -ForegroundColor Yellow
     node (Join-Path $frontendDir "scripts/run-migrations.js")
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "[db] Migrations failed - continuing anyway." -ForegroundColor Red
+    if ($LASTEXITCODE -ne 0) { Write-Host "[db] Migrations failed - continuing anyway." -ForegroundColor Red }
+}
+
+# ---------------------------------------------------------------------------
+# Dependencies
+# ---------------------------------------------------------------------------
+foreach ($dir in @($frontendDir, $backendDir)) {
+    if (-not (Test-Path (Join-Path $dir "node_modules"))) {
+        Write-Host "[npm] Installing dependencies in $dir (first run only)..." -ForegroundColor Yellow
+        Push-Location $dir; npm install; $code = $LASTEXITCODE; Pop-Location
+        if ($code -ne 0) { Write-Host "npm install failed. Aborting." -ForegroundColor Red; exit 1 }
     }
 }
 
 # ---------------------------------------------------------------------------
-# 2. Dependencies (frontend + its Express backend)
+# Services
 # ---------------------------------------------------------------------------
-if (-not (Test-Path (Join-Path $frontendDir "node_modules"))) {
-    Write-Host "[fe] Installing frontend dependencies (first run only)..." -ForegroundColor Yellow
-    Push-Location $frontendDir
-    if (Get-Command pnpm -ErrorAction SilentlyContinue) { pnpm install } else { npm install }
-    Pop-Location
-    if ($LASTEXITCODE -ne 0) { Write-Host "Frontend dependency install failed. Aborting." -ForegroundColor Red; exit 1 }
-}
+$env:NODE_ENV = "development"
+$env:HOST = "127.0.0.1"              # AI server and API: loopback only
+$env:AI_SERVER_URL = "http://127.0.0.1:5000"
+if (-not $env:GATEWAY_PORT) { $env:GATEWAY_PORT = "8443" }
 
-$backendDir = Join-Path $frontendDir "backend"
-if (-not (Test-Path (Join-Path $backendDir "node_modules"))) {
-    Write-Host "[be] Installing backend dependencies (first run only)..." -ForegroundColor Yellow
-    Push-Location $backendDir
-    npm install
-    Pop-Location
-    if ($LASTEXITCODE -ne 0) { Write-Host "Backend dependency install failed. Aborting." -ForegroundColor Red; exit 1 }
-}
-
-# ---------------------------------------------------------------------------
-# 3. Start everything
-# ---------------------------------------------------------------------------
-Write-Host ""
-Write-Host "[ai] Starting Python AI backend  -> http://localhost:5000" -ForegroundColor Cyan
+Write-Host "[ai] AI server   -> http://127.0.0.1:5000 (token required, not reachable from the network)" -ForegroundColor Cyan
 $ai = Start-Process -FilePath "$PSScriptRoot\.venv\Scripts\python.exe" `
-    -ArgumentList "$PSScriptRoot\AI\server.py" `
-    -NoNewWindow -PassThru
+    -ArgumentList "$PSScriptRoot\AI\server.py" -NoNewWindow -PassThru
 
-Write-Host "[fe] Starting frontend + its API -> http://localhost:3000, http://localhost:3001" -ForegroundColor Cyan
+Write-Host "[web] Dashboard  -> https://localhost:$($env:GATEWAY_PORT)" -ForegroundColor Cyan
 $fe = Start-Process -FilePath "npm.cmd" -ArgumentList "run", "dev:all" `
     -WorkingDirectory $frontendDir -NoNewWindow -PassThru
 
 Write-Host ""
-Write-Host "Everything is up. Press Ctrl+C to stop." -ForegroundColor Green
+Write-Host "Everything is up: https://localhost:$($env:GATEWAY_PORT)   (Ctrl+C to stop)" -ForegroundColor Green
+Write-Host "First time? Trust the local CA once: powershell -File ops\trust-ca.ps1" -ForegroundColor DarkGray
 Write-Host ""
 
 try {
     Wait-Process -Id $ai.Id, $fe.Id
 } finally {
-    Write-Host "Shutting down AI backend and frontend/backend (database container is left running)..." -ForegroundColor Gray
+    Write-Host "Stopping AI server, API and gateway (the database container keeps running)..." -ForegroundColor Gray
     foreach ($p in @($ai, $fe)) {
-        if ($p -and -not $p.HasExited) {
-            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
-        }
+        if ($p -and -not $p.HasExited) { taskkill /PID $p.Id /T /F 2>$null | Out-Null }
     }
 }

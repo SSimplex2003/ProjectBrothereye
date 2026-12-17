@@ -1,19 +1,18 @@
 // backend/server.js - Enhanced Factory Manager Backend with Camera Support
 import express from "express"
-import cors from "cors"
 import pg from "pg"
-import ffmpeg from "fluent-ffmpeg"
-import ffmpegStatic from "ffmpeg-static"
+import { ensureAuthSchema, errorHandler, installAuth, installEarlyMiddleware } from "./auth/index.js"
+import { CSV_LIMIT_BYTES, CsvRejected, checkCsvRequest, parseCsv, sniffCsv, toPlanningEntries } from "./csv-import.js"
+import { CAMERA_NAME, createStreamRouter } from "./streams.js"
 
 const { Pool } = pg
 
-// Set FFmpeg path
-ffmpeg.setFfmpegPath(ffmpegStatic)
-
 const app = express()
-app.set("trust proxy", 1)
+installEarlyMiddleware(app) // request id, security headers, trust-proxy setting
 
 const PORT = Number(process.env.PORT || 3001)
+// Loopback only: browsers reach this API through the HTTPS gateway (frontend/server.mjs).
+const HOST = process.env.HOST || "127.0.0.1"
 
 // =====================
 // DB
@@ -29,25 +28,13 @@ const pool = new Pool({
 // =====================
 // Middleware
 // =====================
-const allowedOrigins = [
-  "http://localhost:3000",
-  "http://127.0.0.1:3000",
-  process.env.FRONTEND_ORIGIN,
-].filter(Boolean)
+// No CORS: the dashboard and this API share one origin (the gateway), so no
+// cross-origin browser request is ever needed - and none is ever allowed.
+app.use(express.json({ limit: "2mb", strict: true }))
 
-app.use(
-  cors({
-    origin: (origin, cb) => {
-      if (!origin) return cb(null, true)
-      if (allowedOrigins.includes(origin)) return cb(null, true)
-      return cb(new Error(`CORS blocked origin: ${origin}`), false)
-    },
-    credentials: true,
-  }),
-)
-
-app.options(/.*/, cors())
-app.use(express.json({ limit: "2mb" }))
+// Sessions, login/registration routes, rate limits, CSRF, content-type and role
+// checks. Every /api route registered below this line requires a signed-in user.
+installAuth(app, { pool })
 
 // =====================
 // Utilities
@@ -75,85 +62,13 @@ async function testDb() {
   }
 }
 testDb()
+ensureAuthSchema(pool).catch((e) => logDbError("[Auth] Could not create auth tables", e))
 
 // =====================
-// RTSP TO MJPEG STREAMING
+// CAMERA VIDEO / AI SERVER (owner-only)
 // =====================
-
-// Store active streaming sessions to manage processes
-const streamSessions = new Map()
-
-// GET /api/stream/rtsp - Convert RTSP to MJPEG stream
-app.get("/api/stream/rtsp", (req, res) => {
-  const { url, cameraId } = req.query
-
-  if (!url) {
-    return res.status(400).json({ error: "url parameter is required" })
-  }
-
-  // Create unique session ID
-  const sessionId = cameraId || `stream-${Date.now()}`
-
-  // Set MJPEG response headers
-  res.setHeader("Content-Type", "multipart/x-mixed-replace; boundary=BOUNDARY")
-  res.setHeader("Connection", "keep-alive")
-  res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate")
-  res.setHeader("Pragma", "no-cache")
-  res.setHeader("Expires", "0")
-
-  // Check if we already have this stream session
-  let proc = streamSessions.get(sessionId)
-
-  if (proc) {
-    // Reuse existing FFmpeg process
-    proc.pipe(res)
-    return
-  }
-
-  // Create new FFmpeg process for RTSP to MJPEG conversion
-  proc = ffmpeg(decodeURIComponent(url))
-    .inputOptions([
-      "-rtsp_transport tcp", // Use TCP for better reliability
-      "-i", decodeURIComponent(url),
-    ])
-    .outputOptions([
-      "-f", "mjpeg", // Output format: MJPEG
-      "-q:v", "5", // Quality (1-31, lower is better)
-      "-vf", "scale=1280:720", // Scale to 1280x720
-      "-r", "10", // 10 FPS
-    ])
-    .output("pipe:1")
-    .on("start", (cmd) => {
-      console.log(`[RTSP Stream] Started for ${sessionId}:`, cmd)
-    })
-    .on("error", (err) => {
-      console.error(`[RTSP Stream] Error for ${sessionId}:`, err.message)
-      streamSessions.delete(sessionId)
-      if (!res.headersSent) {
-        res.status(500).json({ error: "Failed to stream camera" })
-      }
-    })
-    .on("end", () => {
-      console.log(`[RTSP Stream] Ended for ${sessionId}`)
-      streamSessions.delete(sessionId)
-    })
-
-  // Store the stream process
-  streamSessions.set(sessionId, proc)
-
-  // Pipe to response
-  proc.pipe(res)
-
-  // Cleanup on client disconnect
-  res.on("close", () => {
-    console.log(`[RTSP Stream] Client disconnected for ${sessionId}`)
-    if (streamSessions.has(sessionId)) {
-      const stream = streamSessions.get(sessionId)
-      stream?.kill?.()
-      streamSessions.delete(sessionId)
-    }
-  })
-})
+// /api/stream/cameras, /video/:id, /snapshot/:id, /rtsp/:id, /events, /health
+app.use("/api/stream", createStreamRouter({ pool, logDbError }))
 
 // =====================
 // CAMERA ENDPOINTS
@@ -162,11 +77,12 @@ app.get("/api/stream/rtsp", (req, res) => {
 // GET /api/cameras - list all cameras
 app.get("/api/cameras", async (req, res) => {
   try {
-    const result = await pool.query(`
-      SELECT id, name, location, stream_url, mode, notes, created_at
-      FROM cameras
-      ORDER BY name
-    `)
+    const result = await pool.query(
+      `SELECT id, name, location, stream_url, mode, notes, created_at
+       FROM cameras WHERE owner_user_id = $1
+       ORDER BY name`,
+      [req.user.id],
+    )
     res.json(result.rows)
   } catch (error) {
     logDbError("Error fetching cameras", error)
@@ -179,8 +95,8 @@ app.get("/api/cameras/:id", async (req, res) => {
   try {
     const { id } = req.params
     const result = await pool.query(
-      `SELECT id, name, location, stream_url, mode, notes, created_at FROM cameras WHERE id = $1`,
-      [id],
+      `SELECT id, name, location, stream_url, mode, notes, created_at FROM cameras WHERE id = $1 AND owner_user_id = $2`,
+      [id, req.user.id],
     )
 
     if (result.rows.length === 0) {
@@ -201,16 +117,22 @@ app.post("/api/cameras", async (req, res) => {
     if (!name || !stream_url) {
       return res.status(400).json({ error: "name and stream_url are required" })
     }
+    if (!CAMERA_NAME.test(String(name))) {
+      return res.status(400).json({ error: "name: letters, digits, space, _ . - (max 64)" })
+    }
+    if (!/^((rtsps?|https?):\/\/\S{1,2000}|[0-9])$/i.test(String(stream_url))) {
+      return res.status(400).json({ error: "stream_url must be an rtsp://, rtsps://, http:// or https:// URL" })
+    }
 
     if (!["mjpeg", "hls", "webrtc", "rtsp"].includes(mode || "mjpeg")) {
       return res.status(400).json({ error: "mode must be one of: mjpeg, hls, webrtc, rtsp" })
     }
 
     const result = await pool.query(
-      `INSERT INTO cameras (name, location, stream_url, mode, notes)
-       VALUES ($1, $2, $3, $4, $5)
-       RETURNING *`,
-      [name, location || null, stream_url, mode || "mjpeg", notes || null],
+      `INSERT INTO cameras (name, location, stream_url, mode, notes, owner_user_id)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       RETURNING id, name, location, stream_url, mode, notes, created_at`,
+      [name, location || null, stream_url, mode || "mjpeg", notes || null, req.user.id],
     )
     res.status(201).json(result.rows[0])
   } catch (error) {
@@ -231,6 +153,12 @@ app.put("/api/cameras/:id", async (req, res) => {
     if (mode && !["mjpeg", "hls", "webrtc", "rtsp"].includes(mode)) {
       return res.status(400).json({ error: "mode must be one of: mjpeg, hls, webrtc, rtsp" })
     }
+    if (name != null && !CAMERA_NAME.test(String(name))) {
+      return res.status(400).json({ error: "name: letters, digits, space, _ . - (max 64)" })
+    }
+    if (stream_url != null && !/^((rtsps?|https?):\/\/\S{1,2000}|[0-9])$/i.test(String(stream_url))) {
+      return res.status(400).json({ error: "stream_url must be an rtsp://, rtsps://, http:// or https:// URL" })
+    }
 
     const result = await pool.query(
       `UPDATE cameras 
@@ -239,9 +167,9 @@ app.put("/api/cameras/:id", async (req, res) => {
            stream_url = COALESCE($3, stream_url),
            mode = COALESCE($4, mode),
            notes = COALESCE($5, notes)
-       WHERE id = $6
-       RETURNING *`,
-      [name, location, stream_url, mode, notes, id],
+       WHERE id = $6 AND owner_user_id = $7
+       RETURNING id, name, location, stream_url, mode, notes, created_at`,
+      [name, location, stream_url, mode, notes, id, req.user.id],
     )
 
     if (result.rows.length === 0) {
@@ -261,7 +189,10 @@ app.put("/api/cameras/:id", async (req, res) => {
 app.delete("/api/cameras/:id", async (req, res) => {
   try {
     const { id } = req.params
-    const result = await pool.query("DELETE FROM cameras WHERE id = $1 RETURNING *", [id])
+    const result = await pool.query(
+      "DELETE FROM cameras WHERE id = $1 AND owner_user_id = $2 RETURNING id, name",
+      [id, req.user.id],
+    )
 
     if (result.rows.length === 0) {
       return res.status(404).json({ error: "Camera not found" })
@@ -446,6 +377,50 @@ app.get("/api/health", (req, res) => {
 // STATIONS ENDPOINTS (WITH CAMERA SUPPORT)
 // =====================
 
+// Stations are shared, cameras are not: a station's camera (id, name, stream)
+// is only returned to the user who owns that camera.
+async function ownedCameraNames(userId) {
+  const r = await pool.query("SELECT name FROM cameras WHERE owner_user_id = $1", [userId])
+  return new Set(r.rows.map((c) => c.name))
+}
+
+function hideForeignCamera(row, mine) {
+  const streamName = row.camera_stream_url ? decodeURIComponent(String(row.camera_stream_url).split("/").pop()) : null
+  if (row.camera_id != null && row.camera_name == null) {
+    row.camera_id = null
+    row.camera_mode = null
+  }
+  if (streamName && !mine.has(streamName)) row.camera_stream_url = null
+  return row
+}
+
+const STATION_STREAM = /^\/api\/stream\/(video|rtsp)\/[A-Za-z0-9][A-Za-z0-9 _.%-]{0,190}$/
+
+/** A station may only point at one of the caller's own cameras / streams. */
+async function checkStationCamera(req, res) {
+  const { camera_id, camera_stream_url } = req.body
+  if (camera_stream_url != null && camera_stream_url !== "" && !STATION_STREAM.test(String(camera_stream_url))) {
+    res.status(400).json({ error: "camera_stream_url must be one of your BrotherEye camera streams" })
+    return false
+  }
+  if (camera_stream_url) {
+    const name = decodeURIComponent(String(camera_stream_url).split("/").pop())
+    const r = await pool.query("SELECT 1 FROM cameras WHERE name = $1 AND owner_user_id = $2", [name, req.user.id])
+    if (r.rows.length === 0) {
+      res.status(400).json({ error: "Unknown camera" })
+      return false
+    }
+  }
+  if (camera_id != null && camera_id !== "") {
+    const r = await pool.query("SELECT 1 FROM cameras WHERE id = $1 AND owner_user_id = $2", [camera_id, req.user.id])
+    if (r.rows.length === 0) {
+      res.status(400).json({ error: "Unknown camera" })
+      return false
+    }
+  }
+  return true
+}
+
 // GET /api/stations - get all stations with camera and template info
 app.get("/api/stations", async (req, res) => {
   try {
@@ -456,12 +431,14 @@ app.get("/api/stations", async (req, res) => {
           0
         ) AS expected_cycle_seconds,
         c.name AS camera_name,
-        c.stream_url AS camera_stream_url_default
+        CASE WHEN c.id IS NULL THEN NULL ELSE '/api/stream/video/' || c.name END AS camera_stream_url_default
       FROM stations s
       LEFT JOIN cycle_templates ct ON s.cycle_template_id = ct.id
-      LEFT JOIN cameras c ON s.camera_id = c.id
+      LEFT JOIN cameras c ON s.camera_id = c.id AND c.owner_user_id = $1
       ORDER BY s.name
-    `)
+    `, [req.user.id])
+    const mine = await ownedCameraNames(req.user.id)
+    result.rows.forEach((row) => hideForeignCamera(row, mine))
     res.json(result.rows)
   } catch (error) {
     logDbError("Error fetching stations", error)
@@ -477,6 +454,7 @@ app.post("/api/stations", async (req, res) => {
     if (!name || !station_type) {
       return res.status(400).json({ error: "name and station_type are required" })
     }
+    if (!(await checkStationCamera(req, res))) return
 
     const result = await pool.query(
       `INSERT INTO stations (name, station_type, has_robot, is_active, notes, cycle_template_id, camera_id, camera_mode, camera_stream_url, expected_operator_name)
@@ -505,12 +483,14 @@ app.get("/api/stations/:id", async (req, res) => {
           0
         ) AS expected_cycle_seconds,
         c.name AS camera_name,
-        c.stream_url AS camera_stream_url_default
+        CASE WHEN c.id IS NULL THEN NULL ELSE '/api/stream/video/' || c.name END AS camera_stream_url_default
       FROM stations s
       LEFT JOIN cycle_templates ct ON s.cycle_template_id = ct.id
-      LEFT JOIN cameras c ON s.camera_id = c.id
+      LEFT JOIN cameras c ON s.camera_id = c.id AND c.owner_user_id = $2
       WHERE s.id = $1
-    `, [id])
+    `, [id, req.user.id])
+    const mine = await ownedCameraNames(req.user.id)
+    result.rows.forEach((row) => hideForeignCamera(row, mine))
 
     if (result.rows.length === 0) {
       return res.status(404).json({ error: "Station not found" })
@@ -527,6 +507,7 @@ app.put("/api/stations/:id", async (req, res) => {
   try {
     const { id } = req.params
     const { name, station_type, has_robot, is_active, notes, cycle_template_id, camera_id, camera_mode, camera_stream_url, expected_operator_name } = req.body
+    if (!(await checkStationCamera(req, res))) return
 
     const result = await pool.query(
       `UPDATE stations 
@@ -727,13 +708,36 @@ app.post("/api/planning", async (req, res) => {
   }
 })
 
-// POST /api/planning/bulk-import - import planning with auto-create stations
-app.post("/api/planning/bulk-import", async (req, res) => {
+// POST /api/planning/import-csv[?dry_run=1] - the only upload endpoint (CSV only).
+// See csv-import.js for the checks. dry_run=1 validates and returns the parsed
+// rows for the preview without writing anything.
+app.post(
+  "/api/planning/import-csv",
+  (req, res, next) => {
+    try {
+      req.csvFileName = checkCsvRequest(req)
+      next()
+    } catch (e) {
+      if (e instanceof CsvRejected) return res.status(e.status).json({ error: e.message })
+      next(e)
+    }
+  },
+  express.raw({ type: "text/csv", limit: CSV_LIMIT_BYTES }),
+  async (req, res) => {
   try {
-    const { entries } = req.body // Array of { date, operator_name, station_name, shift_number }
-
-    if (!Array.isArray(entries) || entries.length === 0) {
-      return res.status(400).json({ error: "entries array is required" })
+    let entries, parseErrors
+    try {
+      const text = sniffCsv(req.body)
+      ;({ entries, errors: parseErrors } = toPlanningEntries(parseCsv(text)))
+    } catch (e) {
+      if (e instanceof CsvRejected) return res.status(e.status).json({ error: e.message })
+      throw e
+    }
+    if (entries.length === 0) {
+      return res.status(400).json({ error: "No valid rows in the file", errors: parseErrors })
+    }
+    if (req.query.dry_run === "1") {
+      return res.json({ file: req.csvFileName, rows: entries, errors: parseErrors })
     }
 
     const client = await pool.connect()
@@ -824,11 +828,11 @@ app.post("/api/planning/bulk-import", async (req, res) => {
 
       await client.query("COMMIT")
 
-      res.json({ 
-        success: true, 
-        imported, 
+      res.json({
+        success: true,
+        imported,
         stations_created: stationsCreated,
-        errors: errors.length > 0 ? errors.slice(0, 5) : undefined
+        errors: [...parseErrors, ...errors].slice(0, 20),
       })
     } catch (e) {
       await client.query("ROLLBACK")
@@ -837,7 +841,7 @@ app.post("/api/planning/bulk-import", async (req, res) => {
       client.release()
     }
   } catch (error) {
-    logDbError("Error bulk importing planning", error)
+    logDbError("Error importing planning CSV", error)
     res.status(500).json({ error: "Failed to import planning" })
   }
 })
@@ -1478,7 +1482,7 @@ ensureDashboardWidgetsTable()
 // GET /api/dashboard/widgets?user_id=...
 app.get("/api/dashboard/widgets", async (req, res) => {
   try {
-    const userId = req.query.user_id || "default"
+    const userId = String(req.user.id) // never taken from the request
     const result = await pool.query(
       `SELECT * FROM dashboard_widgets WHERE user_id = $1 ORDER BY page_index, position`,
       [userId]
@@ -1493,7 +1497,8 @@ app.get("/api/dashboard/widgets", async (req, res) => {
 // POST /api/dashboard/widgets - create new widget
 app.post("/api/dashboard/widgets", async (req, res) => {
   try {
-    const { user_id = "default", page_index = 0, position = 0, widget_type, config = {} } = req.body
+    const { page_index = 0, position = 0, widget_type, config = {} } = req.body
+    const user_id = String(req.user.id)
 
     if (!widget_type) {
       return res.status(400).json({ error: "widget_type is required" })
@@ -1533,8 +1538,8 @@ app.put("/api/dashboard/widgets/bulk-reorder", async (req, res) => {
       
       for (const w of widgets) {
         await client.query(
-          `UPDATE dashboard_widgets SET page_index = $1, position = $2, updated_at = NOW() WHERE id = $3`,
-          [w.page_index, w.position, w.id]
+          `UPDATE dashboard_widgets SET page_index = $1, position = $2, updated_at = NOW() WHERE id = $3 AND user_id = $4`,
+          [w.page_index, w.position, w.id, String(req.user.id)]
         )
       }
       
@@ -1565,9 +1570,9 @@ app.put("/api/dashboard/widgets/:id", async (req, res) => {
            widget_type = COALESCE($3, widget_type),
            config = COALESCE($4, config),
            updated_at = NOW()
-       WHERE id = $5
+       WHERE id = $5 AND user_id = $6
        RETURNING *`,
-      [page_index, position, widget_type, config ? JSON.stringify(config) : null, id]
+      [page_index, position, widget_type, config ? JSON.stringify(config) : null, id, String(req.user.id)]
     )
 
     if (result.rows.length === 0) {
@@ -1584,7 +1589,10 @@ app.put("/api/dashboard/widgets/:id", async (req, res) => {
 app.delete("/api/dashboard/widgets/:id", async (req, res) => {
   try {
     const { id } = req.params
-    const result = await pool.query("DELETE FROM dashboard_widgets WHERE id = $1 RETURNING *", [id])
+    const result = await pool.query("DELETE FROM dashboard_widgets WHERE id = $1 AND user_id = $2 RETURNING *", [
+      id,
+      String(req.user.id),
+    ])
 
     if (result.rows.length === 0) {
       return res.status(404).json({ error: "Widget not found" })
@@ -1599,7 +1607,8 @@ app.delete("/api/dashboard/widgets/:id", async (req, res) => {
 // =====================
 // Server startup
 // =====================
-app.listen(PORT, () => {
-  console.log(`[Server] Factory Manager Backend running on port ${PORT}`)
-  console.log(`[Server] CORS enabled for: ${allowedOrigins.join(", ")}`)
+app.use(errorHandler)
+
+app.listen(PORT, HOST, () => {
+  console.log(`[Server] BrotherEye API listening on http://${HOST}:${PORT} (reach it through the HTTPS gateway)`)
 })

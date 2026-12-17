@@ -2,8 +2,15 @@
 .venv/
 __pycache__/
 
-# Local environment / secrets
+# Local environment / secrets - never committed
 .env
+.env.*
+!.env.example
+.secrets/
+certs/
+*.key
+*.pem
+*.pfx
 
 # Raw training videos: several GB and many exceed GitHub's 100 MB file limit.
 # Keep them locally (or share them separately); the extracted crops below are

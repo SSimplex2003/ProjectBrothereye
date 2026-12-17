@@ -1,3 +1,4 @@
+import hmac
 import logging
 import os
 import time
@@ -145,41 +146,31 @@ class StreamingServer:
 
     def _build_app(self) -> Flask:
         app = Flask(__name__)
-        CORS(app, origins=cfg.CORS_ORIGINS)
+        if cfg.CORS_ORIGINS:
+            CORS(app, origins=cfg.CORS_ORIGINS)
         srv = self
+        expected_token = cfg.AI_SERVER_TOKEN.encode()
 
-        @app.route("/")
-        def dashboard():
-            cams = srv.list_cameras()
-            rows = "".join(
-                f'<div style="display:inline-block;margin:12px;text-align:center">'
-                f'<p style="margin:4px 0;font-weight:600">{c["label"]} '
-                f'<span style="color:{"#2ecc71" if c["connected"] else "#e74c3c"}">'
-                f'{"●" if c["connected"] else "○"}</span></p>'
-                f'<img src="/stream/{c["id"]}" width="480" '
-                f'style="border:2px solid #333;border-radius:6px"/>'
-                f'<p style="font-size:12px;color:#888">'
-                f'/stream/{c["id"]} &nbsp;|&nbsp; {c["fps"]} fps</p>'
-                f'</div>'
-                for c in cams
-            )
-            tool_status = "✓ loaded" if srv.tool_classifier else "✗ not trained"
-            action_status = "✓ loaded" if srv.action_classifier else "✗ not trained"
-            db_status   = "✓ connected" if cfg.PG_ENABLED  else "✗ disabled"
-            return (
-                "<html><head><title>Brothereye</title>"
-                "<meta http-equiv='refresh' content='30'/>"
-                "<style>body{background:#111;color:#eee;font-family:sans-serif;"
-                "padding:20px}h1{color:#0fb3bc}p{color:#aaa}</style></head>"
-                "<body>"
-                f"<h1>Brothereye — AI Stream Monitor</h1>"
-                f"<p>{len(cams)} camera(s) &nbsp;|&nbsp; "
-                f"Tool: {tool_status} &nbsp;|&nbsp; "
-                f"Action: {action_status} &nbsp;|&nbsp; "
-                f"DB: {db_status}</p>"
-                f'<div>{rows or "<p>No cameras. POST to /api/cameras</p>"}</div>'
-                "</body></html>"
-            )
+        @app.before_request
+        def require_token():
+            # Every route, including streams, needs the shared secret. Browsers
+            # never get it: they reach cameras only through the signed-in
+            # dashboard, which checks who owns each camera first.
+            sent = (request.headers.get("X-BrotherEye-Token") or "").encode()
+            if not expected_token or not hmac.compare_digest(sent, expected_token):
+                log.warning("Rejected unauthenticated request %s %s from %s",
+                            request.method, request.path, request.remote_addr)
+                return jsonify({"error": "unauthorized"}), 401
+            return None
+
+        @app.after_request
+        def harden(resp):
+            resp.headers["X-Content-Type-Options"] = "nosniff"
+            resp.headers["Cache-Control"] = "no-store"
+            resp.headers["X-Frame-Options"] = "DENY"
+            resp.headers["Content-Security-Policy"] = "default-src 'none'"
+            resp.headers.pop("Server", None)
+            return resp
 
         @app.route("/stream/<camera_id>")
         def stream(camera_id):
@@ -365,7 +356,6 @@ class StreamingServer:
         def api_docs():
             return jsonify({
                 "endpoints": [
-                    {"method": "GET",    "path": "/"},
                     {"method": "GET",    "path": "/stream/<id>"},
                     {"method": "GET",    "path": "/snapshot/<id>"},
                     {"method": "GET",    "path": "/api/health"},

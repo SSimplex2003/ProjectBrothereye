@@ -1,4 +1,4 @@
-const API_BASE = process.env.NEXT_PUBLIC_API_BASE || "http://localhost:3001"
+import { API_BASE, apiFetch } from "@/lib/auth-client"
 
 // =====================
 // EXISTING TYPES
@@ -85,10 +85,7 @@ export interface StationPlan {
 
 export interface PlanningImportRow {
   date: string
-  operator_name: string
-  shift_start_time: string
-  lunch_break: string
-  shift_end_time: string
+  operator_name: string | null
   station_name: string
   shift_number: number
 }
@@ -146,13 +143,13 @@ export interface StationMetric {
 // =====================
 
 export async function fetchWorkers(): Promise<string[]> {
-  const res = await fetch(`${API_BASE}/api/workers`)
+  const res = await apiFetch(`${API_BASE}/api/workers`)
   if (!res.ok) throw new Error("Failed to fetch workers")
   return res.json()
 }
 
 export async function fetchCurrentWorkers(): Promise<WorkerCurrentState[]> {
-  const res = await fetch(`${API_BASE}/api/workers/current`)
+  const res = await apiFetch(`${API_BASE}/api/workers/current`)
   if (!res.ok) throw new Error("Failed to fetch current workers")
   return res.json()
 }
@@ -169,7 +166,7 @@ export async function fetchActivity(
   } else {
     params.append("date", startDate)
   }
-  const res = await fetch(`${API_BASE}/api/activity?${params.toString()}`)
+  const res = await apiFetch(`${API_BASE}/api/activity?${params.toString()}`)
   if (!res.ok) throw new Error("Failed to fetch activity")
   return res.json()
 }
@@ -182,7 +179,7 @@ export async function fetchSummary(startDate: string, endDate?: string): Promise
   } else {
     params.append("date", startDate)
   }
-  const res = await fetch(`${API_BASE}/api/summary?${params.toString()}`)
+  const res = await apiFetch(`${API_BASE}/api/summary?${params.toString()}`)
   if (!res.ok) throw new Error("Failed to fetch summary")
   return res.json()
 }
@@ -192,19 +189,19 @@ export async function fetchSummary(startDate: string, endDate?: string): Promise
 // =====================
 
 export async function fetchCameras(): Promise<Camera[]> {
-  const res = await fetch(`${API_BASE}/api/cameras`)
+  const res = await apiFetch(`${API_BASE}/api/cameras`)
   if (!res.ok) throw new Error("Failed to fetch cameras")
   return res.json()
 }
 
 export async function fetchCamera(id: number): Promise<Camera> {
-  const res = await fetch(`${API_BASE}/api/cameras/${id}`)
+  const res = await apiFetch(`${API_BASE}/api/cameras/${id}`)
   if (!res.ok) throw new Error("Failed to fetch camera")
   return res.json()
 }
 
 export async function createCamera(camera: Omit<Camera, "id" | "created_at">): Promise<Camera> {
-  const res = await fetch(`${API_BASE}/api/cameras`, {
+  const res = await apiFetch(`${API_BASE}/api/cameras`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(camera),
@@ -217,7 +214,7 @@ export async function createCamera(camera: Omit<Camera, "id" | "created_at">): P
 }
 
 export async function updateCamera(id: number, camera: Partial<Omit<Camera, "id" | "created_at">>): Promise<Camera> {
-  const res = await fetch(`${API_BASE}/api/cameras/${id}`, {
+  const res = await apiFetch(`${API_BASE}/api/cameras/${id}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(camera),
@@ -230,7 +227,7 @@ export async function updateCamera(id: number, camera: Partial<Omit<Camera, "id"
 }
 
 export async function deleteCamera(id: number): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/cameras/${id}`, { method: "DELETE" })
+  const res = await apiFetch(`${API_BASE}/api/cameras/${id}`, { method: "DELETE" })
   if (!res.ok) throw new Error("Failed to delete camera")
 }
 
@@ -239,19 +236,19 @@ export async function deleteCamera(id: number): Promise<void> {
 // =====================
 
 export async function fetchStations(): Promise<Station[]> {
-  const res = await fetch(`${API_BASE}/api/stations`)
+  const res = await apiFetch(`${API_BASE}/api/stations`)
   if (!res.ok) throw new Error("Failed to fetch stations")
   return res.json()
 }
 
 export async function fetchStation(id: number): Promise<Station> {
-  const res = await fetch(`${API_BASE}/api/stations/${id}`)
+  const res = await apiFetch(`${API_BASE}/api/stations/${id}`)
   if (!res.ok) throw new Error("Failed to fetch station")
   return res.json()
 }
 
 export async function createStation(station: Omit<Station, "id">): Promise<Station> {
-  const res = await fetch(`${API_BASE}/api/stations`, {
+  const res = await apiFetch(`${API_BASE}/api/stations`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(station),
@@ -264,7 +261,7 @@ export async function createStation(station: Omit<Station, "id">): Promise<Stati
 }
 
 export async function updateStation(id: number, station: Partial<Station>): Promise<Station> {
-  const res = await fetch(`${API_BASE}/api/stations/${id}`, {
+  const res = await apiFetch(`${API_BASE}/api/stations/${id}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(station),
@@ -277,7 +274,7 @@ export async function updateStation(id: number, station: Partial<Station>): Prom
 }
 
 export async function deleteStation(id: number): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/stations/${id}`, { method: "DELETE" })
+  const res = await apiFetch(`${API_BASE}/api/stations/${id}`, { method: "DELETE" })
   if (!res.ok) throw new Error("Failed to delete station")
 }
 
@@ -286,13 +283,13 @@ export async function deleteStation(id: number): Promise<void> {
 // =====================
 
 export async function fetchShifts(): Promise<Shift[]> {
-  const res = await fetch(`${API_BASE}/api/shifts`)
+  const res = await apiFetch(`${API_BASE}/api/shifts`)
   if (!res.ok) throw new Error("Failed to fetch shifts")
   return res.json()
 }
 
 export async function createShift(shift: Omit<Shift, "id">): Promise<Shift> {
-  const res = await fetch(`${API_BASE}/api/shifts`, {
+  const res = await apiFetch(`${API_BASE}/api/shifts`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(shift),
@@ -302,7 +299,7 @@ export async function createShift(shift: Omit<Shift, "id">): Promise<Shift> {
 }
 
 export async function updateShift(id: number, shift: Partial<Shift>): Promise<Shift> {
-  const res = await fetch(`${API_BASE}/api/shifts/${id}`, {
+  const res = await apiFetch(`${API_BASE}/api/shifts/${id}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(shift),
@@ -312,7 +309,7 @@ export async function updateShift(id: number, shift: Partial<Shift>): Promise<Sh
 }
 
 export async function deleteShift(id: number): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/shifts/${id}`, { method: "DELETE" })
+  const res = await apiFetch(`${API_BASE}/api/shifts/${id}`, { method: "DELETE" })
   if (!res.ok) throw new Error("Failed to delete shift")
 }
 
@@ -321,13 +318,13 @@ export async function deleteShift(id: number): Promise<void> {
 // =====================
 
 export async function fetchPlanning(date: string): Promise<StationPlan[]> {
-  const res = await fetch(`${API_BASE}/api/planning?date=${date}`)
+  const res = await apiFetch(`${API_BASE}/api/planning?date=${date}`)
   if (!res.ok) throw new Error("Failed to fetch planning")
   return res.json()
 }
 
 export async function createOrUpdatePlanning(plan: Omit<StationPlan, "id">): Promise<StationPlan> {
-  const res = await fetch(`${API_BASE}/api/planning`, {
+  const res = await apiFetch(`${API_BASE}/api/planning`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(plan),
@@ -340,7 +337,7 @@ export async function createOrUpdatePlanning(plan: Omit<StationPlan, "id">): Pro
 }
 
 export async function deletePlanning(id: number): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/planning/${id}`, { method: "DELETE" })
+  const res = await apiFetch(`${API_BASE}/api/planning/${id}`, { method: "DELETE" })
   if (!res.ok) throw new Error("Failed to delete planning")
 }
 
@@ -351,25 +348,50 @@ export interface BulkImportResult {
   errors?: string[]
 }
 
-export async function bulkImportPlanning(rows: PlanningImportRow[]): Promise<BulkImportResult> {
-  // Transform PlanningImportRow to the format expected by the backend
-  const entries = rows.map(row => ({
-    date: row.date,
-    operator_name: row.operator_name,
-    station_name: row.station_name,
-    shift_number: row.shift_number
-  }))
-  
-  const res = await fetch(`${API_BASE}/api/planning/bulk-import`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ entries }),
-  })
-  if (!res.ok) {
-    const error = await res.json()
-    throw new Error(error.error || "Failed to import planning data")
+// Planning CSV upload. The server (backend/csv-import.js) is the authority and
+// re-checks everything; these client checks only give a faster, friendlier error.
+export const CSV_MAX_BYTES = 1024 * 1024
+const CSV_BROWSER_TYPES = new Set(["text/csv", "application/vnd.ms-excel", ""]) // Windows/Excel report .csv as vnd.ms-excel
+
+export function checkCsvFile(file: File): string | null {
+  if (!/^[A-Za-z0-9][A-Za-z0-9 _()-]{0,120}\.csv$/i.test(file.name)) {
+    return "Only .csv files with a plain name (letters, digits, space, _ - ( )) can be imported."
   }
-  return res.json()
+  if (!CSV_BROWSER_TYPES.has(file.type)) return `"${file.type}" is not a CSV file.`
+  if (file.size === 0) return "The file is empty."
+  if (file.size > CSV_MAX_BYTES) return "The file is larger than 1 MB."
+  return null
+}
+
+export interface CsvPreview {
+  file: string
+  rows: PlanningImportRow[]
+  errors: string[]
+}
+
+async function postPlanningCsv(file: File, dryRun: boolean) {
+  const problem = checkCsvFile(file)
+  if (problem) throw new Error(problem)
+  const res = await apiFetch(`${API_BASE}/api/planning/import-csv${dryRun ? "?dry_run=1" : ""}`, {
+    method: "POST",
+    headers: { "Content-Type": "text/csv", "X-File-Name": encodeURIComponent(file.name) },
+    body: file,
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    const details = Array.isArray(data.errors) && data.errors.length ? ` (${data.errors.slice(0, 3).join("; ")})` : ""
+    throw new Error((data.error || "The file was refused") + details)
+  }
+  return data
+}
+
+/** Validates the CSV on the server and returns the rows it would import. Writes nothing. */
+export async function previewPlanningCsv(file: File): Promise<CsvPreview> {
+  return postPlanningCsv(file, true)
+}
+
+export async function importPlanningCsv(file: File): Promise<BulkImportResult> {
+  return postPlanningCsv(file, false)
 }
 
 // =====================
@@ -380,13 +402,13 @@ export async function fetchCycleTemplates(stationType?: string): Promise<CycleTe
   const url = stationType 
     ? `${API_BASE}/api/cycle-templates?station_type=${encodeURIComponent(stationType)}`
     : `${API_BASE}/api/cycle-templates`
-  const res = await fetch(url)
+  const res = await apiFetch(url)
   if (!res.ok) throw new Error("Failed to fetch cycle templates")
   return res.json()
 }
 
 export async function createCycleTemplate(template: Omit<CycleTemplate, "id">): Promise<CycleTemplate> {
-  const res = await fetch(`${API_BASE}/api/cycle-templates`, {
+  const res = await apiFetch(`${API_BASE}/api/cycle-templates`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(template),
@@ -396,7 +418,7 @@ export async function createCycleTemplate(template: Omit<CycleTemplate, "id">): 
 }
 
 export async function updateCycleTemplate(id: number, template: Partial<CycleTemplate>): Promise<CycleTemplate> {
-  const res = await fetch(`${API_BASE}/api/cycle-templates/${id}`, {
+  const res = await apiFetch(`${API_BASE}/api/cycle-templates/${id}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(template),
@@ -406,18 +428,18 @@ export async function updateCycleTemplate(id: number, template: Partial<CycleTem
 }
 
 export async function deleteCycleTemplate(id: number): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/cycle-templates/${id}`, { method: "DELETE" })
+  const res = await apiFetch(`${API_BASE}/api/cycle-templates/${id}`, { method: "DELETE" })
   if (!res.ok) throw new Error("Failed to delete cycle template")
 }
 
 export async function fetchCycleSteps(templateId: number): Promise<CycleStep[]> {
-  const res = await fetch(`${API_BASE}/api/cycle-templates/${templateId}/steps`)
+  const res = await apiFetch(`${API_BASE}/api/cycle-templates/${templateId}/steps`)
   if (!res.ok) throw new Error("Failed to fetch cycle steps")
   return res.json()
 }
 
 export async function createCycleStep(templateId: number, step: Omit<CycleStep, "id" | "template_id">): Promise<CycleStep> {
-  const res = await fetch(`${API_BASE}/api/cycle-templates/${templateId}/steps`, {
+  const res = await apiFetch(`${API_BASE}/api/cycle-templates/${templateId}/steps`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(step),
@@ -427,7 +449,7 @@ export async function createCycleStep(templateId: number, step: Omit<CycleStep, 
 }
 
 export async function updateCycleStep(id: number, step: Partial<CycleStep>): Promise<CycleStep> {
-  const res = await fetch(`${API_BASE}/api/cycle-steps/${id}`, {
+  const res = await apiFetch(`${API_BASE}/api/cycle-steps/${id}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(step),
@@ -437,7 +459,7 @@ export async function updateCycleStep(id: number, step: Partial<CycleStep>): Pro
 }
 
 export async function deleteCycleStep(id: number): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/cycle-steps/${id}`, { method: "DELETE" })
+  const res = await apiFetch(`${API_BASE}/api/cycle-steps/${id}`, { method: "DELETE" })
   if (!res.ok) throw new Error("Failed to delete cycle step")
 }
 
@@ -450,13 +472,13 @@ export async function fetchAlerts(date?: string, status?: string): Promise<Alert
   if (date) params.append("date", date)
   if (status) params.append("status", status)
   const url = `${API_BASE}/api/alerts${params.toString() ? `?${params.toString()}` : ""}`
-  const res = await fetch(url)
+  const res = await apiFetch(url)
   if (!res.ok) throw new Error("Failed to fetch alerts")
   return res.json()
 }
 
 export async function updateAlertStatus(id: number, status: "Open" | "Acknowledged" | "Resolved"): Promise<Alert> {
-  const res = await fetch(`${API_BASE}/api/alerts/${id}/status`, {
+  const res = await apiFetch(`${API_BASE}/api/alerts/${id}/status`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ status }),
@@ -466,7 +488,7 @@ export async function updateAlertStatus(id: number, status: "Open" | "Acknowledg
 }
 
 export async function recomputeAlerts(date: string): Promise<{ success: boolean; alerts_created: number }> {
-  const res = await fetch(`${API_BASE}/api/alerts/recompute?date=${date}`, {
+  const res = await apiFetch(`${API_BASE}/api/alerts/recompute?date=${date}`, {
     method: "POST",
   })
   if (!res.ok) throw new Error("Failed to recompute alerts")
@@ -480,7 +502,7 @@ export async function recomputeAlerts(date: string): Promise<{ success: boolean;
 export async function fetchStationMetrics(date: string, shiftId?: number): Promise<StationMetric[]> {
   const params = new URLSearchParams({ date })
   if (shiftId) params.append("shift_id", shiftId.toString())
-  const res = await fetch(`${API_BASE}/api/stations/metrics?${params.toString()}`)
+  const res = await apiFetch(`${API_BASE}/api/stations/metrics?${params.toString()}`)
   if (!res.ok) throw new Error("Failed to fetch station metrics")
   return res.json()
 }
@@ -503,7 +525,7 @@ export interface DashboardWidget {
 }
 
 export async function fetchDashboardWidgets(userId = "default"): Promise<DashboardWidget[]> {
-  const res = await fetch(`${API_BASE}/api/dashboard/widgets?user_id=${encodeURIComponent(userId)}`)
+  const res = await apiFetch(`${API_BASE}/api/dashboard/widgets?user_id=${encodeURIComponent(userId)}`)
   if (!res.ok) throw new Error("Failed to fetch dashboard widgets")
   return res.json()
 }
@@ -515,7 +537,7 @@ export async function createDashboardWidget(widget: {
   widget_type: WidgetType
   config?: Record<string, unknown>
 }): Promise<DashboardWidget> {
-  const res = await fetch(`${API_BASE}/api/dashboard/widgets`, {
+  const res = await apiFetch(`${API_BASE}/api/dashboard/widgets`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(widget),
@@ -531,7 +553,7 @@ export async function updateDashboardWidget(
   id: number,
   updates: Partial<Pick<DashboardWidget, "page_index" | "position" | "widget_type" | "config">>
 ): Promise<DashboardWidget> {
-  const res = await fetch(`${API_BASE}/api/dashboard/widgets/${id}`, {
+  const res = await apiFetch(`${API_BASE}/api/dashboard/widgets/${id}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(updates),
@@ -544,14 +566,14 @@ export async function updateDashboardWidget(
 }
 
 export async function deleteDashboardWidget(id: number): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/dashboard/widgets/${id}`, { method: "DELETE" })
+  const res = await apiFetch(`${API_BASE}/api/dashboard/widgets/${id}`, { method: "DELETE" })
   if (!res.ok) throw new Error("Failed to delete widget")
 }
 
 export async function bulkReorderWidgets(
   widgets: Array<{ id: number; page_index: number; position: number }>
 ): Promise<{ success: boolean; updated: number }> {
-  const res = await fetch(`${API_BASE}/api/dashboard/widgets/bulk-reorder`, {
+  const res = await apiFetch(`${API_BASE}/api/dashboard/widgets/bulk-reorder`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ widgets }),
@@ -573,7 +595,7 @@ export async function createAlert(alert: {
   severity: "Info" | "Warning" | "Error"
   message: string
 }): Promise<Alert> {
-  const res = await fetch(`${API_BASE}/api/alerts`, {
+  const res = await apiFetch(`${API_BASE}/api/alerts`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(alert),
@@ -603,7 +625,7 @@ export interface OperatorSchedule {
 }
 
 export async function fetchOperatorSchedule(workerName: string, date: string): Promise<OperatorSchedule> {
-  const res = await fetch(`${API_BASE}/api/workers/${encodeURIComponent(workerName)}/schedule?date=${date}`)
+  const res = await apiFetch(`${API_BASE}/api/workers/${encodeURIComponent(workerName)}/schedule?date=${date}`)
   if (!res.ok) throw new Error("Failed to fetch operator schedule")
   return res.json()
 }
@@ -623,7 +645,7 @@ export interface OperatorCycleRecord {
 }
 
 export async function fetchOperatorCycleRecords(workerName: string): Promise<OperatorCycleRecord[]> {
-  const res = await fetch(`${API_BASE}/api/workers/${encodeURIComponent(workerName)}/cycle-records`)
+  const res = await apiFetch(`${API_BASE}/api/workers/${encodeURIComponent(workerName)}/cycle-records`)
   if (!res.ok) throw new Error("Failed to fetch operator cycle records")
   return res.json()
 }
@@ -646,7 +668,7 @@ export interface ComplianceStatus {
 export async function fetchComplianceStatus(date: string, shiftId?: number): Promise<ComplianceStatus[]> {
   const params = new URLSearchParams({ date })
   if (shiftId) params.append("shift_id", shiftId.toString())
-  const res = await fetch(`${API_BASE}/api/planning/compliance?${params.toString()}`)
+  const res = await apiFetch(`${API_BASE}/api/planning/compliance?${params.toString()}`)
   if (!res.ok) throw new Error("Failed to fetch compliance status")
   return res.json()
 }
@@ -665,7 +687,7 @@ export interface OvertimeRecord {
 }
 
 export async function fetchOvertimeRecords(date: string): Promise<OvertimeRecord[]> {
-  const res = await fetch(`${API_BASE}/api/workers/overtime?date=${date}`)
+  const res = await apiFetch(`${API_BASE}/api/workers/overtime?date=${date}`)
   if (!res.ok) throw new Error("Failed to fetch overtime records")
   return res.json()
 }

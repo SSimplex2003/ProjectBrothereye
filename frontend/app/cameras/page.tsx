@@ -1,5 +1,6 @@
 "use client"
 
+import { apiFetch } from "@/lib/auth-client"
 import { useState } from "react"
 import { useRouter } from "next/navigation"
 import useSWR from "swr"
@@ -12,14 +13,14 @@ import { ConnectionStatus } from "@/components/stream/connection-status"
 import type { StreamCamera, StreamCameraCreate } from "@/lib/stream-server"
 
 async function fetchStreamCameras(): Promise<StreamCamera[]> {
-  const res = await fetch("/api/stream/cameras")
+  const res = await apiFetch("/api/stream/cameras")
   if (!res.ok) throw new Error("Failed to fetch cameras")
   const data = await res.json()
   return data.cameras || []
 }
 
 async function createCamera(camera: StreamCameraCreate): Promise<StreamCamera> {
-  const res = await fetch("/api/stream/cameras", {
+  const res = await apiFetch("/api/stream/cameras", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(camera),
@@ -33,7 +34,7 @@ async function createCamera(camera: StreamCameraCreate): Promise<StreamCamera> {
 }
 
 async function deleteCamera(id: string): Promise<void> {
-  const res = await fetch(`/api/stream/cameras/${encodeURIComponent(id)}`, {
+  const res = await apiFetch(`/api/stream/cameras/${encodeURIComponent(id)}`, {
     method: "DELETE",
   })
   if (!res.ok) {
@@ -108,9 +109,9 @@ export default function CamerasPage() {
         {/* Error State */}
         {error && (
           <div className="rounded-lg border border-destructive/50 bg-destructive/10 p-4 text-destructive">
-            <p className="font-medium">Failed to connect to streaming server</p>
+            <p className="font-medium">Could not load your cameras</p>
             <p className="text-sm mt-1 opacity-80">
-              Make sure the Flask AI server is running and NEXT_PUBLIC_STREAM_SERVER is configured correctly.
+              The BrotherEye API did not answer. Check that it is running (start-all.ps1).
             </p>
           </div>
         )}

@@ -1,5 +1,6 @@
 "use client"
 
+import { apiFetch } from "@/lib/auth-client"
 import { useEffect, useState } from "react"
 import { cn } from "@/lib/utils"
 
@@ -22,7 +23,7 @@ export function ConnectionStatus({ className }: ConnectionStatusProps) {
   useEffect(() => {
     const checkStatus = async () => {
       try {
-        const res = await fetch("/api/stream/health", { 
+        const res = await apiFetch("/api/stream/health", { 
           method: "GET",
           signal: AbortSignal.timeout(5000)
         })
@@ -53,9 +54,9 @@ export function ConnectionStatus({ className }: ConnectionStatusProps) {
 
   if (isChecking && isOnline === null) {
     return (
-      <div className={cn("flex items-center gap-4 text-sm text-slate-400", className)}>
+      <div className={cn("flex items-center gap-4 text-sm text-muted-foreground", className)}>
         <div className="flex items-center gap-2">
-          <div className="h-2 w-2 rounded-full bg-slate-500 animate-pulse" />
+          <div className="h-2 w-2 rounded-full bg-muted-foreground animate-pulse" />
           <span>Checking...</span>
         </div>
       </div>

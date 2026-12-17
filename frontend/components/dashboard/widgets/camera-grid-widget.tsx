@@ -109,7 +109,7 @@ export function CameraGridWidget({ config, onConfigChange, isEditMode }: CameraG
           {selectedCameras.map((camera) => (
             <div key={camera.id} className="rounded-lg border border-border overflow-hidden bg-black aspect-video">
               <LiveStreamViewer
-                streamUrl={camera.stream_url}
+                streamUrl={`/api/stream/video/${encodeURIComponent(camera.name)}`}
                 mode={camera.mode}
                 cameraName={camera.name}
               />

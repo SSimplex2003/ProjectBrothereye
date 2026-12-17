@@ -1,0 +1,146 @@
+# Backend API (Express)
+
+Base URL: the HTTPS gateway, `https://localhost:8443` (or the address you published with `start-prod.ps1 -Lan`).
+The API itself listens on `127.0.0.1:3001` and is reached only through the gateway. Code:
+`frontend/backend/server.js` (data routes), `frontend/backend/streams.js` (cameras and video),
+`frontend/backend/csv-import.js` (CSV upload) and `frontend/backend/auth/routes.js` (auth and users).
+
+## Conventions
+
+- JSON in, JSON out. Request bodies must be `Content-Type: application/json` (the CSV import takes `text/csv`);
+  anything else is `415 Unsupported content type`. Errors are `{ "error": "<message>" }`; validation errors add
+  `"errors": [{ "field", "message" }]` with status `422`.
+- **Authentication**: send the session cookie (browsers: `credentials: "include"`). Without a valid session
+  every route except those marked *public* returns `401 Authentication required`.
+- **Same origin**: writes must come from the gateway's own origin (`Origin` header, `Sec-Fetch-Site`), otherwise
+  `403 Cross-site request blocked`. There are no CORS headers.
+- **CSRF**: every `POST`, `PUT`, `PATCH` and `DELETE` needs `X-CSRF-Token`, otherwise `403 Invalid CSRF token`.
+  Login and register use the pre-session token from `GET /api/auth/csrf`; everything else uses the session token
+  from `/login` or `/me`. See [Sessions, cookies and CSRF](../security/sessions-and-cookies.md).
+- **Roles**: `GET` routes need any role. Non-`GET` data routes need `operator` or `admin`
+  (`403 Your role does not allow this action`). `/api/users` needs `admin`.
+- **Rate limits** return `429` with `Retry-After`; see [Rate limiting](../security/rate-limiting.md).
+- Every response has `X-Request-ID`.
+
+## Authentication — `/api/auth`
+
+| Method | Path | Auth | Body | Success |
+|---|---|---|---|---|
+| GET | `/api/auth/config` | public | — | `200 { registration_open, first_user, approval_required, password_min_length, password_max_length }` |
+| GET | `/api/auth/csrf` | public | — | `200 { csrf_token }`, sets the `__Host-be_csrf` cookie |
+| POST | `/api/auth/register` | public + pre-session CSRF | `{ email, password }` | `201 { email, role, pending_approval }` |
+| POST | `/api/auth/login` | public + pre-session CSRF | `{ email, password, totp_code? }` | `200 { user, csrf_token }`, sets the `__Host-be_sid` cookie |
+| GET | `/api/auth/me` | session | — | `200 { user, csrf_token }` |
+| POST | `/api/auth/logout` | session + CSRF | — | `204`, clears the cookie |
+| POST | `/api/auth/logout-all` | session + CSRF | — | `204`, ends every session of the user |
+| POST | `/api/auth/password` | session + CSRF | `{ current_password, new_password }` | `204`, ends the user's other sessions |
+| POST | `/api/auth/mfa/setup` | session + CSRF | — | `200 { secret, otpauth_uri }` |
+| POST | `/api/auth/mfa/enable` | session + CSRF | `{ code }` | `204` |
+| POST | `/api/auth/mfa/disable` | session + CSRF | `{ code }` | `204` |
+
+`user` is `{ id, email, role, mfa_enabled }`.
+
+Error responses:
+
+| Route | Status | When |
+|---|---|---|
+| register | `403` | Registration closed (`ALLOW_REGISTRATION=false` and accounts exist) |
+| register | `409` | Email already registered |
+| register, login | `422` | Invalid email, password length, code format or unknown field |
+| login | `401` | Any wrong credential, inactive (or not yet approved) account or bad code: always `Invalid email, password or authentication code` |
+| password | `400` | Current password wrong |
+| mfa/enable, mfa/disable | `400` | Wrong code |
+| mfa/setup, mfa/enable | `409` | Two-factor already on |
+| mfa/disable | `409` | Two-factor not on |
+| login, register, password, mfa | `429` | Rate limited |
+
+### Example: signing in with curl
+
+```bash
+B=https://localhost:8443; C="--cacert certs/ca.crt --ssl-no-revoke"   # --ssl-no-revoke: Windows curl only
+# 1. pre-session CSRF token (stored in the cookie jar and printed)
+curl -s $C -c jar.txt $B/api/auth/csrf
+# 2. log in with that token (Origin must be the gateway's own)
+curl -s $C -b jar.txt -c jar.txt -X POST $B/api/auth/login \
+  -H "Origin: $B" -H "Content-Type: application/json" -H "X-CSRF-Token: <csrf_token from step 1>" \
+  -d '{"email":"admin@example.com","password":"<password>"}'
+# 3. authenticated read
+curl -s $C -b jar.txt $B/api/cameras
+```
+
+Writes from curl need the `csrf_token` returned by step 2 in `X-CSRF-Token`, and the `Origin` header.
+
+## Users — `/api/users` (admin)
+
+| Method | Path | Body | Success |
+|---|---|---|---|
+| GET | `/api/users` | — | `200 [{ id, email, role, is_active, mfa_enabled, created_at, last_login_at }]` |
+| PATCH | `/api/users/:id` | `{ role?, is_active? }` | `200` updated user; that user's sessions are ended |
+
+`PATCH` on your own id returns `400`. Unknown id: `404`.
+
+## Health
+
+| Method | Path | Auth | Response |
+|---|---|---|---|
+| GET | `/api/health` | public | `{ status: "ok", timestamp }` |
+
+## Data routes
+
+All need a session. Rows marked *write* need `operator` or `admin` and the CSRF token.
+
+| Area | Routes |
+|---|---|
+| Cameras (own only) | `GET /api/cameras`, `GET /api/cameras/:id`; *write*: `POST /api/cameras`, `PUT /api/cameras/:id`, `DELETE /api/cameras/:id`. See [Camera and video routes](#camera-and-video-routes--apistream). |
+| Workers and activity | `GET /api/workers`, `GET /api/workers/current`, `GET /api/activity?worker_name=&date=` (or `start_date`/`end_date`), `GET /api/summary?date=` (or `start_date`/`end_date`) |
+| Stations | `GET /api/stations`, `GET /api/stations/:id` (camera fields are `null` unless the camera is yours); *write*: `POST /api/stations`, `PUT /api/stations/:id`, `DELETE /api/stations/:id` |
+| Shifts | `GET /api/shifts`; *write*: `POST /api/shifts`, `PUT /api/shifts/:id`, `DELETE /api/shifts/:id` |
+| Planning | `GET /api/planning?date=`; *write*: `POST /api/planning`, `POST /api/planning/import-csv[?dry_run=1]` (see below), `DELETE /api/planning/:id` |
+| Cycle templates | `GET /api/cycle-templates[?station_type=]`, `GET /api/cycle-templates/:id/steps`; *write*: `POST /api/cycle-templates`, `PUT /api/cycle-templates/:id`, `DELETE /api/cycle-templates/:id`, `POST /api/cycle-templates/:id/steps`, `PUT /api/cycle-steps/:id`, `DELETE /api/cycle-steps/:id` |
+| Alerts | `GET /api/alerts?date=&status=`; *write*: `POST /api/alerts`, `PUT /api/alerts/:id/status`, `POST /api/alerts/recompute` |
+| Dashboard widgets (own only) | `GET /api/dashboard/widgets`; *write*: `POST /api/dashboard/widgets`, `PUT /api/dashboard/widgets/bulk-reorder`, `PUT /api/dashboard/widgets/:id`, `DELETE /api/dashboard/widgets/:id` |
+
+The dashboard's typed client for these routes is `frontend/lib/api.ts`. It also contains functions for
+`GET /api/workers/:name/schedule`, `GET /api/workers/:name/cycle-records` and `GET /api/workers/overtime`,
+which the backend does **not** implement (they return `404`).
+
+## Planning CSV import
+
+`POST /api/planning/import-csv` (operator or admin) is the only upload. Send the file's bytes as the body with
+`Content-Type: text/csv` and the file name in `X-File-Name`. With `?dry_run=1` nothing is written.
+
+```
+date,operator,station,shift number
+2026-12-18,Ana Pop,Assembly 1,1
+2026-12-18,,Assembly 2,2
+```
+
+Columns: `date` (ISO, required), `station` (required), `operator` (optional, empty = unassigned), `shift number`
+(optional, 1-9, default 1). Header names are case-insensitive; also accepted: `plan date`, `station name`,
+`operator name`, `worker`, `worker name`, `shift`, `shift no`. Unknown stations are created.
+
+Responses: dry run `200 { file, rows: [...], errors: [...] }`; import
+`200 { success, imported, stations_created, errors: [...] }`, where `errors` lists skipped rows (at most 20). Rejections: `415` (type, name,
+sniffed content, encoding), `413` (over 1 MB or 5,000 rows), `400` (malformed CSV, missing columns, no valid rows).
+Every rule: [Uploads: CSV only](../security/access-control.md#uploads-csv-only).
+
+## Camera and video routes — `/api/stream`
+
+All need a session and only ever show **your own** cameras; another user's camera is `404`. `:id` is the camera
+name. Writes need operator or admin.
+
+| Method | Path | Does |
+|---|---|---|
+| GET | `/api/stream/cameras` | Your cameras with live status from the AI server (registers any that the AI server lost) |
+| POST | `/api/stream/cameras` | `{ name, stream_url }`: saves the camera as yours and starts it on the AI server |
+| GET | `/api/stream/cameras/:id` | One camera with status |
+| PUT | `/api/stream/cameras/:id` | Change `stream_url`; restarts it on the AI server |
+| DELETE | `/api/stream/cameras/:id` | Removes it from the AI server and the database |
+| GET | `/api/stream/video/:id` | Annotated, privacy-blurred MJPEG (`multipart/x-mixed-replace`) relayed from the AI server |
+| GET | `/api/stream/snapshot/:id` | One JPEG |
+| GET | `/api/stream/rtsp/:id` | The camera's raw source converted to MJPEG by ffmpeg, from the URL stored for it (no URL parameter) |
+| GET | `/api/stream/events`, `/api/stream/events/:id` | Recent events of your cameras |
+| GET | `/api/stream/health` | AI server reachability |
+
+Use the video routes directly in an `<img src>`; the session cookie authenticates them. If the AI server is down or
+its token is wrong, the routes answer `503`.

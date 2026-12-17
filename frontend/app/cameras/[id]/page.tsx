@@ -1,5 +1,6 @@
 "use client"
 
+import { apiFetch } from "@/lib/auth-client"
 import { use } from "react"
 import { useRouter } from "next/navigation"
 import useSWR from "swr"
@@ -27,28 +28,28 @@ import type { StreamCamera, CameraEvent } from "@/lib/stream-server"
 import { EditCameraDrawer } from "@/components/stream/edit-camera-drawer"
 
 async function fetchCamera(id: string): Promise<StreamCamera> {
-  const res = await fetch(`/api/stream/cameras/${encodeURIComponent(id)}`)
+  const res = await apiFetch(`/api/stream/cameras/${encodeURIComponent(id)}`)
   if (!res.ok) throw new Error("Camera not found")
   const data = await res.json()
   return data.camera
 }
 
 async function fetchCameraEvents(id: string): Promise<CameraEvent[]> {
-  const res = await fetch(`/api/stream/events/${encodeURIComponent(id)}`)
+  const res = await apiFetch(`/api/stream/events/${encodeURIComponent(id)}`)
   if (!res.ok) throw new Error("Failed to fetch events")
   const data = await res.json()
   return data.events || []
 }
 
 async function deleteCamera(id: string): Promise<void> {
-  const res = await fetch(`/api/stream/cameras/${encodeURIComponent(id)}`, {
+  const res = await apiFetch(`/api/stream/cameras/${encodeURIComponent(id)}`, {
     method: "DELETE",
   })
   if (!res.ok) throw new Error("Failed to delete camera")
 }
 
 async function updateCamera(id: string, updates: { source?: string | number; label?: string }): Promise<StreamCamera> {
-  const res = await fetch(`/api/stream/cameras/${encodeURIComponent(id)}`, {
+  const res = await apiFetch(`/api/stream/cameras/${encodeURIComponent(id)}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(updates),
@@ -182,7 +183,7 @@ export default function CameraDetailPage({ params }: { params: Promise<{ id: str
 
       <div className="p-4 sm:p-6 lg:p-8 space-y-6">
         {/* Large Stream View */}
-        <div className="aspect-video w-full max-w-5xl mx-auto rounded-lg overflow-hidden border border-slate-700 bg-slate-900">
+        <div className="aspect-video w-full max-w-5xl mx-auto rounded-lg overflow-hidden border border-border bg-[#08090b]">
           <StreamImage
             src={streamUrl}
             alt={camera.label || camera.id}

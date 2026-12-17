@@ -1,5 +1,6 @@
 "use client"
 
+import { apiFetch } from "@/lib/auth-client"
 import { useState, useMemo } from "react"
 import useSWR from "swr"
 import { RefreshCw, Activity, Clock, Filter } from "lucide-react"
@@ -13,7 +14,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import type { CameraEvent } from "@/lib/stream-server"
 
 async function fetchAllEvents(): Promise<CameraEvent[]> {
-  const res = await fetch("/api/stream/events")
+  const res = await apiFetch("/api/stream/events")
   if (!res.ok) return []
   const data = await res.json()
   return data.events || []

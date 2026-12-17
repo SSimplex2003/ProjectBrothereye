@@ -113,7 +113,7 @@ export default function StationDetailPage({ params }: { params: Promise<{ id: st
   // Get camera events if station has a camera
   const { data: cameraEvents } = useSWR<CameraEvent[]>(
     station?.camera_id ? `camera-events-station-${station.camera_id}` : null,
-    () => station?.camera_id ? fetchStreamEvents(station.camera_id.toString()) : null,
+    () => station?.camera_name ? fetchStreamEvents(station.camera_name) : null,
     { refreshInterval: 3000 }
   )
   

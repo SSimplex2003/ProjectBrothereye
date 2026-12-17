@@ -1,0 +1,41 @@
+# prod/docker-compose.yml - the production database, started by start-prod.ps1.
+#
+# Separate from the dev container (own name, port and volume) so the two never
+# mix. Published on 127.0.0.1 only; the password comes from
+# .secrets/brothereye.env (PROD_DB_PASSWORD), never from this file.
+
+name: brothereye-prod
+
+services:
+  db:
+    image: postgres:17-alpine
+    container_name: brothereye-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: brothereye
+      POSTGRES_PASSWORD: ${PROD_DB_PASSWORD:?run start-prod.ps1, it loads .secrets/brothereye.env}
+      POSTGRES_DB: factory_manager
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - brothereye-prod-data:/var/lib/postgresql/data
+    # Hardening: no privilege escalation, read-only root filesystem with only the
+    # data volume and runtime dirs writable, all Linux capabilities dropped except
+    # the few the entrypoint needs to hand the data dir to the postgres user.
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /var/run/postgresql
+      - /tmp
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U brothereye -d factory_manager"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  brothereye-prod-data:

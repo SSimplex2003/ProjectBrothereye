@@ -14,6 +14,14 @@ logging.basicConfig(
 log = logging.getLogger("brothereye")
 
 if __name__ == "__main__":
+    from brothereye import config as cfg
+
+    if len(cfg.AI_SERVER_TOKEN) < 32:
+        log.error("AI_SERVER_TOKEN is missing or shorter than 32 characters. "
+                  "Start through start-all.ps1 / start-prod.ps1, or set it from "
+                  ".secrets/brothereye.env.")
+        sys.exit(1)
+
     server = StreamingServer()
 
     for entry in os.getenv("INIT_CAMERAS", "").split(","):

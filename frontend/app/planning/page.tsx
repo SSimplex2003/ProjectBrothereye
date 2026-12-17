@@ -26,7 +26,9 @@ import {
   fetchCurrentWorkers,
   fetchAlerts,
   createOrUpdatePlanning,
-  bulkImportPlanning,
+  checkCsvFile,
+  importPlanningCsv,
+  previewPlanningCsv,
   createAlert,
   recomputeAlerts,
   type Station, 
@@ -37,6 +39,7 @@ import {
   type Alert
 } from "@/lib/api"
 import { isStale } from "@/lib/utils"
+import { useAuth } from "@/components/auth-provider"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 
 type ViewMode = "assignment" | "compliance"
@@ -57,6 +60,10 @@ export default function PlanningPage() {
   const [error, setError] = useState<string | null>(null)
   const [isImportDialogOpen, setIsImportDialogOpen] = useState(false)
   const [importPreview, setImportPreview] = useState<PlanningImportRow[]>([])
+  const [importFile, setImportFile] = useState<File | null>(null)
+  const [importWarnings, setImportWarnings] = useState<string[]>([])
+  const { user } = useAuth()
+  const canImport = user?.role === "admin" || user?.role === "operator"
   const [isImporting, setIsImporting] = useState(false)
   const [importSuccess, setImportSuccess] = useState<string | null>(null)
   const [viewMode, setViewMode] = useState<ViewMode>("assignment")
@@ -326,92 +333,60 @@ export default function PlanningPage() {
     return time.substring(0, 5)
   }
 
-  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+  // CSV import: the file is validated and parsed by the server (CSV only, 1 MB,
+  // content-sniffed). The preview shows exactly what the server would import.
+  const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
+    if (fileInputRef.current) fileInputRef.current.value = ""
     if (!file) return
-
-    const reader = new FileReader()
-    reader.onload = (event) => {
-      const text = event.target?.result as string
-      const rows = parseCSV(text)
-      setImportPreview(rows)
+    setError(null)
+    setImportSuccess(null)
+    const problem = checkCsvFile(file)
+    if (problem) {
+      setError(problem)
+      return
+    }
+    try {
+      const preview = await previewPlanningCsv(file)
+      setImportFile(file)
+      setImportPreview(preview.rows)
+      setImportWarnings(preview.errors || [])
       setIsImportDialogOpen(true)
-      setImportSuccess(null)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "The file was refused")
     }
-    reader.readAsText(file)
-    
-    if (fileInputRef.current) {
-      fileInputRef.current.value = ''
-    }
-  }
-
-  const parseCSV = (text: string): PlanningImportRow[] => {
-    const lines = text.trim().split('\n')
-    if (lines.length < 2) return []
-    
-    const headers = lines[0].split(',').map(h => h.trim().toLowerCase())
-    const rows: PlanningImportRow[] = []
-    
-    const dateIdx = headers.findIndex(h => h === 'date' || h.includes('date'))
-    const operatorIdx = headers.findIndex(h => h === 'operator name' || h.includes('operator'))
-    const shiftStartIdx = headers.findIndex(h => h === 'shift start time' || h.includes('start'))
-    const lunchIdx = headers.findIndex(h => h === 'lunch break' || h.includes('lunch'))
-    const shiftEndIdx = headers.findIndex(h => h === 'shift end time' || h.includes('end'))
-    const stationIdx = headers.findIndex(h => h === 'station' || (h.includes('station') && !h.includes('shift')))
-    const shiftNumIdx = headers.findIndex(h => h === 'shift number' || h.includes('shift num'))
-    
-    for (let i = 1; i < lines.length; i++) {
-      const line = lines[i].trim()
-      if (!line) continue
-      
-      const values = line.split(',').map(v => v.trim())
-      if (values.length < 6) continue
-      
-      if (dateIdx >= 0 && operatorIdx >= 0 && stationIdx >= 0) {
-        rows.push({
-          date: values[dateIdx] || '',
-          operator_name: values[operatorIdx] || '',
-          shift_start_time: shiftStartIdx >= 0 ? values[shiftStartIdx] || '' : '',
-          lunch_break: lunchIdx >= 0 ? values[lunchIdx] || '' : '',
-          shift_end_time: shiftEndIdx >= 0 ? values[shiftEndIdx] || '' : '',
-          station_name: values[stationIdx] || '',
-          shift_number: shiftNumIdx >= 0 ? (parseInt(values[shiftNumIdx]) || 1) : 1
-        })
-      }
-    }
-    
-    return rows
   }
 
   const handleImport = async () => {
-    if (importPreview.length === 0) return
-    
+    if (!importFile || importPreview.length === 0) return
+
     setIsImporting(true)
     setError(null)
-    
+
     try {
-      const result = await bulkImportPlanning(importPreview)
-      
-      let message = `Successfully imported ${result.imported} schedule entries`
+      const result = await importPlanningCsv(importFile)
+
+      let message = `Imported ${result.imported} schedule entries`
       if (result.stations_created > 0) {
         message += ` (${result.stations_created} new stations created)`
       }
       if (result.errors && result.errors.length > 0) {
         message += ` (${result.errors.length} skipped)`
       }
-      
+
       setImportSuccess(message)
       setImportPreview([])
-      
+      setImportFile(null)
+
       mutatePlanning()
-      
+
       setTimeout(() => {
         setIsImportDialogOpen(false)
         setImportSuccess(null)
         window.location.reload()
       }, 2000)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to import schedule')
+      setError(err instanceof Error ? err.message : "Failed to import schedule")
     } finally {
       setIsImporting(false)
     }
@@ -421,7 +396,7 @@ export default function PlanningPage() {
     if (importPreview.length === 0) return null
     
     const dates = new Set(importPreview.map(r => r.date))
-    const operators = new Set(importPreview.map(r => r.operator_name))
+    const operators = new Set(importPreview.map(r => r.operator_name || "—"))
     const stationsSet = new Set(importPreview.map(r => r.station_name))
     
     return {
@@ -474,10 +449,12 @@ export default function PlanningPage() {
   return (
     <div className="min-h-screen bg-background">
       <PageHeader title="Shift Planning" description="Assign operators to stations and monitor compliance">
+        {canImport && (
+          <>
         <input
           ref={fileInputRef}
           type="file"
-          accept=".csv"
+          accept=".csv,text/csv"
           onChange={handleFileSelect}
           className="hidden"
         />
@@ -490,6 +467,8 @@ export default function PlanningPage() {
           <Upload className="h-4 w-4" />
           Import CSV
         </Button>
+          </>
+        )}
         <Button 
           variant="outline" 
           size="sm" 
@@ -963,6 +942,16 @@ export default function PlanningPage() {
               Missing stations will be automatically created.
             </DialogDescription>
           </DialogHeader>
+          {importWarnings.length > 0 && (
+            <div role="status" className="rounded-md border border-border bg-muted px-3 py-2 text-xs text-foreground">
+              <p className="mb-1 font-medium">{importWarnings.length} row(s) will be skipped:</p>
+              <ul className="list-disc space-y-0.5 pl-4">
+                {importWarnings.slice(0, 5).map((w) => (
+                  <li key={w}>{w}</li>
+                ))}
+              </ul>
+            </div>
+          )}
 
           {importSuccess ? (
             <div className="flex flex-col items-center justify-center py-8 gap-3">
@@ -1051,12 +1040,10 @@ export default function PlanningPage() {
                         {importPreview.slice(0, 10).map((row, idx) => (
                           <TableRow key={idx} className="border-border">
                             <TableCell className="text-xs py-2">{row.date}</TableCell>
-                            <TableCell className="text-xs py-2">{row.operator_name}</TableCell>
+                            <TableCell className="text-xs py-2">{row.operator_name || "—"}</TableCell>
                             <TableCell className="text-xs py-2">{row.station_name}</TableCell>
                             <TableCell className="text-xs py-2">Shift {row.shift_number}</TableCell>
-                            <TableCell className="text-xs py-2">
-                              {row.shift_start_time} - {row.shift_end_time}
-                            </TableCell>
+                            <TableCell className="text-xs py-2 text-muted-foreground">from shift</TableCell>
                           </TableRow>
                         ))}
                       </TableBody>
