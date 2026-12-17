@@ -74,10 +74,38 @@ function Assert-BrotherEyeCerts {
 
 # Warns when an existing Postgres container publishes its port on every interface.
 function Test-DbPortBinding([string]$Container) {
-    $ports = docker port $Container 5432 2>$null
+    $ports = Invoke-Native { docker port $Container 5432 }
     if ($ports -and ($ports | Where-Object { $_ -notmatch '^127\.0\.0\.1:' })) {
         Write-Host "[db] WARNING: '$Container' publishes Postgres on: $($ports -join ', ')" -ForegroundColor Red
         Write-Host "[db]          Other machines on the network can reach it. Recreate it bound to 127.0.0.1:" -ForegroundColor Red
         Write-Host "[db]          docker rm -f $Container   (the data volume is kept), then run this script again." -ForegroundColor Red
+    }
+}
+
+# Windows PowerShell 5.1 turns anything a native program writes to stderr (docker
+# pull progress, warnings) into an error, which "Stop" makes fatal. Run native
+# tools through this and judge them by their exit code instead.
+function Invoke-Native {
+    param([scriptblock]$Command)
+    $old = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try { & $Command 2>&1 | ForEach-Object { "$_" } } finally { $ErrorActionPreference = $old }
+}
+
+function Test-Docker {
+    Invoke-Native { docker version --format "{{.Server.Version}}" } | Out-Null
+    return ($LASTEXITCODE -eq 0)
+}
+
+# Waits while the main process runs; reports (but survives) the AI server stopping.
+function Wait-BrotherEye {
+    param($Main, $Ai)
+    $warned = $false
+    while (-not $Main.HasExited) {
+        if (-not $warned -and $Ai.HasExited) {
+            Write-Host "[ai] The AI server stopped (exit code $($Ai.ExitCode)); video and events are unavailable until it is restarted." -ForegroundColor Red
+            $warned = $true
+        }
+        Start-Sleep -Seconds 1
     }
 }

@@ -38,8 +38,7 @@ $env:DB_NAME = "factory_manager"
 if (-not $env:DB_PASSWORD) { $env:DB_PASSWORD = "mysecretpassword" } # dev only, never reachable off this machine
 $env:PG_DSN = "postgresql://$($env:DB_USER):$($env:DB_PASSWORD)@127.0.0.1:$($env:DB_PORT)/$($env:DB_NAME)"
 
-$dockerAvailable = $false
-try { docker info 2>$null | Out-Null; $dockerAvailable = ($LASTEXITCODE -eq 0) } catch {}
+$dockerAvailable = Test-Docker
 
 if (-not $dockerAvailable) {
     Write-Host "[db] Docker is not running - make sure Postgres is reachable at 127.0.0.1:$($env:DB_PORT)." -ForegroundColor Yellow
@@ -48,24 +47,27 @@ if (-not $dockerAvailable) {
     $running = docker ps      --format "{{.Names}}" | Where-Object { $_ -eq $containerName }
     if (-not $exists) {
         Write-Host "[db] Creating Postgres container '$containerName' (127.0.0.1:$($env:DB_PORT))..." -ForegroundColor Yellow
-        docker run -d `
-            --name $containerName `
-            -e POSTGRES_USER=$($env:DB_USER) `
-            -e POSTGRES_PASSWORD=$($env:DB_PASSWORD) `
-            -e POSTGRES_DB=$($env:DB_NAME) `
-            -p "127.0.0.1:$($env:DB_PORT):5432" `
-            -v "${containerName}-data:/var/lib/postgresql/data" `
-            --security-opt no-new-privileges `
-            postgres:17-alpine | Out-Null
+        Invoke-Native {
+            docker run -d `
+                --name $containerName `
+                -e POSTGRES_USER=$($env:DB_USER) `
+                -e POSTGRES_PASSWORD=$($env:DB_PASSWORD) `
+                -e POSTGRES_DB=$($env:DB_NAME) `
+                -p "127.0.0.1:$($env:DB_PORT):5432" `
+                -v "${containerName}-data:/var/lib/postgresql/data" `
+                --security-opt no-new-privileges `
+                postgres:17-alpine
+        } | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "Could not create the database container." }
         Start-Sleep -Seconds 8
     } elseif (-not $running) {
-        docker start $containerName | Out-Null
+        Invoke-Native { docker start $containerName } | Out-Null
         Start-Sleep -Seconds 3
     }
     Test-DbPortBinding $containerName
 
     Write-Host "[db] Running migrations..." -ForegroundColor Yellow
-    node (Join-Path $frontendDir "scripts/run-migrations.js")
+    Invoke-Native { node (Join-Path $frontendDir "scripts/run-migrations.js") } | Write-Host
     if ($LASTEXITCODE -ne 0) { Write-Host "[db] Migrations failed - continuing anyway." -ForegroundColor Red }
 }
 
@@ -75,7 +77,7 @@ if (-not $dockerAvailable) {
 foreach ($dir in @($frontendDir, $backendDir)) {
     if (-not (Test-Path (Join-Path $dir "node_modules"))) {
         Write-Host "[npm] Installing dependencies in $dir (first run only)..." -ForegroundColor Yellow
-        Push-Location $dir; npm install; $code = $LASTEXITCODE; Pop-Location
+        Push-Location $dir; Invoke-Native { npm install } | Write-Host; $code = $LASTEXITCODE; Pop-Location
         if ($code -ne 0) { Write-Host "npm install failed. Aborting." -ForegroundColor Red; exit 1 }
     }
 }
@@ -90,7 +92,7 @@ if (-not $env:GATEWAY_PORT) { $env:GATEWAY_PORT = "8443" }
 
 Write-Host "[ai] AI server   -> http://127.0.0.1:5000 (token required, not reachable from the network)" -ForegroundColor Cyan
 $ai = Start-Process -FilePath "$PSScriptRoot\.venv\Scripts\python.exe" `
-    -ArgumentList "$PSScriptRoot\AI\server.py" -NoNewWindow -PassThru
+    -ArgumentList "`"$PSScriptRoot\AI\server.py`"" -NoNewWindow -PassThru
 
 Write-Host "[web] Dashboard  -> https://localhost:$($env:GATEWAY_PORT)" -ForegroundColor Cyan
 $fe = Start-Process -FilePath "npm.cmd" -ArgumentList "run", "dev:all" `
@@ -102,7 +104,7 @@ Write-Host "First time? Trust the local CA once: powershell -File ops\trust-ca.p
 Write-Host ""
 
 try {
-    Wait-Process -Id $ai.Id, $fe.Id
+    Wait-BrotherEye -Main $fe -Ai $ai
 } finally {
     Write-Host "Stopping AI server, API and gateway (the database container keeps running)..." -ForegroundColor Gray
     foreach ($p in @($ai, $fe)) {

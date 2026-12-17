@@ -8,7 +8,6 @@
 const { spawn } = require('child_process');
 const path = require('path');
 
-const isWindows = process.platform === 'win32';
 
 // ANSI color codes
 const colors = {
@@ -21,24 +20,23 @@ const colors = {
 console.log(`${colors.dim}Starting development servers...${colors.reset}\n`);
 
 // Frontend: the HTTPS gateway (serves Next.js in dev mode and relays /api)
+// process.execPath = this Node binary: no shell involved, nothing to escape.
 const frontend = spawn(
-  'node',
+  process.execPath,
   ['server.mjs'],
   {
     cwd: process.cwd(),
     stdio: ['inherit', 'pipe', 'pipe'],
-    shell: isWindows
   }
 );
 
 // Backend process (Express)
 const backend = spawn(
-  'node',
+  process.execPath,
   ['--watch', 'server.js'],
   {
     cwd: path.join(process.cwd(), 'backend'),
     stdio: ['inherit', 'pipe', 'pipe'],
-    shell: isWindows
   }
 );
 

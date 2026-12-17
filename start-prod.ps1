@@ -60,12 +60,11 @@ $env:PG_DSN = "postgresql://brothereye:$($env:PROD_DB_PASSWORD)@127.0.0.1:5433/f
 # ---------------------------------------------------------------------------
 # Database
 # ---------------------------------------------------------------------------
-docker info 2>$null | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "Docker is not running - start Docker Desktop first." }
+if (-not (Test-Docker)) { throw "Docker is not running - start Docker Desktop first." }
 Write-Host "[db] Starting production database (127.0.0.1:5433)..." -ForegroundColor Yellow
-docker compose -f (Join-Path $PSScriptRoot "prod\docker-compose.yml") up -d --wait
+Invoke-Native { docker compose -f (Join-Path $PSScriptRoot "prod\docker-compose.yml") up -d --wait } | Write-Host
 if ($LASTEXITCODE -ne 0) { throw "Database did not become healthy." }
-node (Join-Path $frontendDir "scripts/run-migrations.js")
+Invoke-Native { node (Join-Path $frontendDir "scripts/run-migrations.js") } | Write-Host
 if ($LASTEXITCODE -ne 0) { throw "Migrations failed." }
 
 # ---------------------------------------------------------------------------
@@ -73,13 +72,13 @@ if ($LASTEXITCODE -ne 0) { throw "Migrations failed." }
 # ---------------------------------------------------------------------------
 foreach ($dir in @($frontendDir, $backendDir)) {
     if (-not (Test-Path (Join-Path $dir "node_modules"))) {
-        Push-Location $dir; npm ci; $code = $LASTEXITCODE; Pop-Location
+        Push-Location $dir; Invoke-Native { npm ci } | Write-Host; $code = $LASTEXITCODE; Pop-Location
         if ($code -ne 0) { throw "npm ci failed in $dir" }
     }
 }
 if ($Build -or -not (Test-Path (Join-Path $frontendDir ".next\BUILD_ID"))) {
     Write-Host "[web] Building the dashboard..." -ForegroundColor Yellow
-    Push-Location $frontendDir; npm run build; $code = $LASTEXITCODE; Pop-Location
+    Push-Location $frontendDir; Invoke-Native { npm run build } | Write-Host; $code = $LASTEXITCODE; Pop-Location
     if ($code -ne 0) { throw "next build failed" }
 }
 
@@ -87,7 +86,7 @@ if ($Build -or -not (Test-Path (Join-Path $frontendDir ".next\BUILD_ID"))) {
 # Services
 # ---------------------------------------------------------------------------
 $ai = Start-Process -FilePath "$PSScriptRoot\.venv\Scripts\python.exe" `
-    -ArgumentList "$PSScriptRoot\AI\server.py" -NoNewWindow -PassThru
+    -ArgumentList "`"$PSScriptRoot\AI\server.py`"" -NoNewWindow -PassThru
 $api = Start-Process -FilePath "node" -ArgumentList "server.js" -WorkingDirectory $backendDir -NoNewWindow -PassThru
 $gw = Start-Process -FilePath "node" -ArgumentList "server.mjs" -WorkingDirectory $frontendDir -NoNewWindow -PassThru
 
@@ -100,7 +99,10 @@ if ($Lan) {
 Write-Host ""
 
 try {
-    Wait-Process -Id $ai.Id, $api.Id, $gw.Id
+    while (-not $api.HasExited -and -not $gw.HasExited) {
+        if ($ai.HasExited -and -not $aiWarned) { Write-Host "[ai] The AI server stopped (exit code $($ai.ExitCode))." -ForegroundColor Red; $aiWarned = $true }
+        Start-Sleep -Seconds 1
+    }
 } finally {
     Write-Host "Stopping AI server, API and gateway (the database keeps running: docker compose -f prod\docker-compose.yml stop)" -ForegroundColor Gray
     foreach ($p in @($ai, $api, $gw)) {
