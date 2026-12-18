@@ -68,7 +68,12 @@ export const authConfig = {
   inviteTtlHours: int("INVITE_TTL_HOURS", 72),
   // Base URL used in invitation links (e.g. https://brothereye.example.com).
   // Unset: the origin the administrator used, as reported by the gateway.
-  appUrl: (env.APP_URL || "").replace(/\/+$/, ""),
+  // Invitation links carry a secret, so they are only ever https://.
+  appUrl: (() => {
+    const u = (env.APP_URL || "").replace(/\/+$/, "")
+    if (u && !/^https:\/\/[^/\s]+$/i.test(u)) throw new Error("[Auth] APP_URL must be https://<host[:port]> with no path")
+    return u
+  })(),
   // Outgoing mail for invitations. Without SMTP_HOST, nothing is sent and the
   // administrator is shown the link to pass on themselves.
   smtp: {

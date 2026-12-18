@@ -12,6 +12,7 @@ import { Switch } from "@/components/ui/switch"
 import { Label } from "@/components/ui/label"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import type { CameraEvent } from "@/lib/stream-server"
+import { CameraAccessGate } from "@/components/camera-access-gate"
 
 async function fetchAllEvents(): Promise<CameraEvent[]> {
   const res = await apiFetch("/api/stream/events")
@@ -20,7 +21,7 @@ async function fetchAllEvents(): Promise<CameraEvent[]> {
   return data.events || []
 }
 
-export default function EventsPage() {
+function EventsPageInner() {
   const [completedOnly, setCompletedOnly] = useState(true)
 
   const { data: events, isLoading, error, mutate } = useSWR(
@@ -195,5 +196,13 @@ export default function EventsPage() {
         </Card>
       </div>
     </div>
+  )
+}
+
+export default function EventsPage() {
+  return (
+    <CameraAccessGate>
+      <EventsPageInner />
+    </CameraAccessGate>
   )
 }

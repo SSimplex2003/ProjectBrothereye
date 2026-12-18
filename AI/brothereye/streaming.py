@@ -12,7 +12,7 @@ from flask_cors import CORS
 from ultralytics import YOLO
 
 from brothereye import config as cfg
-from brothereye.camera import CameraWorker
+from brothereye.camera import CameraWorker, redact_source
 from brothereye.database import PgWriter
 from brothereye.detection import ActionFrameClassifier, ToolClassifier
 from brothereye.tracking import WorkflowLearner, load_workflow, save_workflow
@@ -94,7 +94,7 @@ class StreamingServer:
             )
             worker.start()
             self._cameras[camera_id] = worker
-        log.info("Camera added: %s (source=%s)", camera_id, source)
+        log.info("Camera added: %s (source=%s)", camera_id, redact_source(source))
         return worker.status()
 
     def remove_camera(self, camera_id: str) -> None:

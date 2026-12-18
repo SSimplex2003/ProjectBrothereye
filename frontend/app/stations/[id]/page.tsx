@@ -15,7 +15,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { PageHeader } from "@/components/page-header"
 import { useAuth } from "@/components/auth-provider"
-import { canEdit } from "@/lib/auth-client"
+import { canEdit, canHandleAlerts } from "@/lib/auth-client"
 import {
   fetchStations,
   fetchCycleTemplates,
@@ -423,7 +423,7 @@ export default function StationDetailPage({ params }: { params: Promise<{ id: st
                       >
                         {alert.severity}
                       </Badge>
-                      {editable && (
+                      {canHandleAlerts(user) && (
                       <Button
                         size="sm"
                         variant="outline"

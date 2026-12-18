@@ -3,7 +3,7 @@
 ## Security end-to-end suite
 
 `frontend/backend/tests/auth.e2e.mjs` drives a **running** API - directly, or through the HTTPS gateway - and
-checks 196 behaviours:
+checks 239 behaviours:
 
 - public vs protected routes, security headers, `Cache-Control: no-store`, `Secure` + `__Host-` cookies
 - registration: CSRF required, each registration creates an organization and its admin, duplicate email, password
@@ -62,7 +62,7 @@ It prints `PASS` / `FAIL` per check and exits with code 1 if anything failed.
 
 `frontend/backend/tests/attacks.e2e.mjs` attacks a running BrotherEye the way an intruder would. It ports the test
 cases of the [WebAppSecurity](https://github.com/SSimplex2003/WebAppSecurity) reference suite (`ST-SQLI`, `ST-XSS`,
-`ST-CSRF`, `ST-AC`, `ST-ERR`, session tests) to BrotherEye's routes and adds BrotherEye-specific ones - 221 checks
+`ST-CSRF`, `ST-AC`, `ST-ERR`, session tests) to BrotherEye's routes and adds BrotherEye-specific ones - 248 checks
 against the API alone, plus the gateway checks when run through the gateway. It registers three organizations
 (admin, alice, bob) and has alice invite a viewer (carol):
 
@@ -72,6 +72,7 @@ against the API alone, plus the gateway checks when run through the gateway. It 
 | XSS | 14 payloads (`<script>`, `<img onerror>`, `<svg onload>`, `javascript:` links, template syntax, entity-encoded tags, ...) stored and read back as inert JSON with `nosniff`; camera names refused; 12 dangerous URL schemes refused for cameras and stations; validation errors and unknown paths do not echo input; CSV with HTML refused; on pages, every `<script>` carries the response's nonce, the nonce changes every time, `script-src` has no `unsafe-inline`, and `?next=<script>` is not reflected. |
 | Switching accounts | Forged session cookies (random, empty, 4 KB, SQL, JSON claiming admin, JWT `alg=none`, JWT HS256 signed with guessed secrets, a real id with one character changed, the **SHA-256 stored in the database**, upper-cased); bearer/basic tokens and other cookie names; the real id under the non-`__Host-` name; duplicate cookies; identity headers (`X-User-Id`, `X-Role`, `X-Forwarded-User`, `X-Original-URL`, ...) and `user_id` parameters on a low-privilege session; CSRF token swapped between users; self-promotion, mass assignment, method-override headers; forged invitation tokens; replaying a logged-out session; sessions of deactivated users; ids are 256-bit and stored hashed. |
 | Access control | Another organization's camera: read, change, delete, enumerate ids, video/snapshot/RTSP/events, owner fields in the body, filter parameters; widgets of another user; the organization, member and invitation routes and the other protected routes without a session. |
+| SSRF | Camera sources pointing at loopback (`127.0.0.1`, `localhost`, `::1`, `2130706433`, `0x7f.1`, `*.localhost`), `0.0.0.0` or cloud metadata (`169.254.169.254`) refused on both camera routes. |
 | Errors and input | `__proto__` / `constructor.prototype` pollution, deep nesting, malformed and over-size JSON, wrong value types, duplicate keys, XML/XXE, form and PHP content types: generic answers, never SQL, stack traces or file paths. |
 | Gateway | Forged `Host` (DNS rebinding) → `421`; `TRACE` and friends refused; spoofed `X-Forwarded-Host`; spoofed `X-Forwarded-For` / `X-Real-IP` / `Forwarded` cannot dodge the per-IP login limit. |
 

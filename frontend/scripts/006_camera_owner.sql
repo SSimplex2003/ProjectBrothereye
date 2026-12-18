@@ -5,11 +5,15 @@
 ALTER TABLE cameras ADD COLUMN IF NOT EXISTS owner_user_id INTEGER REFERENCES users(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS idx_cameras_owner ON cameras(owner_user_id);
 
--- Cameras that existed before ownership go to the first administrator.
--- If no account exists yet, the first account created adopts them instead.
+-- Cameras that existed before ownership go to the first administrator, but only
+-- while upgrading a database that has no organizations yet (migration 007 then
+-- moves them into that admin's organization). Once organizations exist, a camera
+-- without an owner is never handed out: otherwise every API start would give
+-- leftover cameras, with their credentials, to whichever organization registered first.
 UPDATE cameras
    SET owner_user_id = (SELECT id FROM users WHERE role = 'admin' ORDER BY created_at, id LIMIT 1)
  WHERE owner_user_id IS NULL
+   AND to_regclass('public.organizations') IS NULL
    AND EXISTS (SELECT 1 FROM users WHERE role = 'admin');
 
 -- Stations used to store the AI server's direct URL (http://<host>:5000/stream/<id>).

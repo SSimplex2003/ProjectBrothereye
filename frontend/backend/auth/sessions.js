@@ -36,7 +36,8 @@ export function createSessionStore(pool) {
           AND s.last_seen  > NOW() - make_interval(secs => $2)
           AND s.created_at > NOW() - make_interval(secs => $3)
         RETURNING s.id_hash, s.csrf_token, s.created_at, s.user_id,
-                  u.email, u.role, u.totp_enabled, u.organization_id, o.name AS organization_name`,
+                  u.email, u.role, u.totp_enabled, u.organization_id, o.name AS organization_name,
+                  u.can_view_cameras, u.camera_access_requested_at`,
       [idHash, idle, absolute],
     )
     if (!rows.length) {
@@ -53,6 +54,8 @@ export function createSessionStore(pool) {
         mfa_enabled: r.totp_enabled,
         organization_id: r.organization_id,
         organization_name: r.organization_name,
+        can_view_cameras: r.can_view_cameras === true,
+        camera_access_requested_at: r.camera_access_requested_at,
       },
     }
   }

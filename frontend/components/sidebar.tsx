@@ -7,7 +7,7 @@ import { usePathname } from "next/navigation"
 import { Wordmark } from "@/components/brand"
 import { Activity, History, LayoutDashboard, Factory, Calendar, Bell, Video, Moon, Sun, RotateCw, Menu, X, UserRound, Users, LogOut } from "lucide-react"
 import { useAuth } from "@/components/auth-provider"
-import { ROLE_LABEL } from "@/lib/auth-client"
+import { ROLE_LABEL, canSeeCameras } from "@/lib/auth-client"
 import { Button } from "@/components/ui/button"
 import { useEffect, useState } from "react"
 
@@ -87,7 +87,7 @@ export function Sidebar() {
               <NavLink key={item.href} {...item} pathname={pathname} />
             ))}
             <p className="label-mono px-3 pb-2 pt-5">Configure</p>
-            {navItems.slice(3, 7).map((item) => (
+            {navItems.slice(3, 7).filter((item) => item.href !== "/cameras" || canSeeCameras(user)).map((item) => (
               <NavLink key={item.href} {...item} pathname={pathname} />
             ))}
             <p className="label-mono px-3 pb-2 pt-5">Review</p>

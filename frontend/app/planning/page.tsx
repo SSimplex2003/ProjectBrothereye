@@ -40,7 +40,7 @@ import {
 } from "@/lib/api"
 import { isStale } from "@/lib/utils"
 import { useAuth } from "@/components/auth-provider"
-import { canEdit } from "@/lib/auth-client"
+import { canEdit, canHandleAlerts } from "@/lib/auth-client"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 
 type ViewMode = "assignment" | "compliance"
@@ -66,6 +66,8 @@ export default function PlanningPage() {
   const { user } = useAuth()
   // Viewers read; only the organization's administrator changes anything.
   const editable = canEdit(user)
+  // Alerts and the schedule CSV upload are open to every member.
+  const canAct = canHandleAlerts(user)
   const [isImporting, setIsImporting] = useState(false)
   const [importSuccess, setImportSuccess] = useState<string | null>(null)
   const [viewMode, setViewMode] = useState<ViewMode>("assignment")
@@ -451,7 +453,7 @@ export default function PlanningPage() {
   return (
     <div className="min-h-screen bg-background">
       <PageHeader title="Shift Planning" description="Assign operators to stations and monitor compliance">
-        {editable && (
+        {canAct && (
           <>
         <input
           ref={fileInputRef}
@@ -471,7 +473,7 @@ export default function PlanningPage() {
         </Button>
           </>
         )}
-        {editable && (
+        {canAct && (
         <Button
           variant="outline"
           size="sm"
@@ -738,7 +740,7 @@ export default function PlanningPage() {
                                             {cellAlert.alert_type}
                                           </Badge>
                                         )}
-                                        {editable && (presenceStatus?.status === "not_detected" || presenceStatus?.status === "stale") && !cellAlert && (
+                                        {canAct && (presenceStatus?.status === "not_detected" || presenceStatus?.status === "stale") && !cellAlert && (
                                           <Button
                                             size="sm"
                                             variant="destructive"
@@ -754,7 +756,7 @@ export default function PlanningPage() {
                                       <div className="flex flex-col items-center gap-2 text-muted-foreground">
                                         <User className="h-6 w-6" />
                                         <span className="text-sm">Unassigned</span>
-                                        {editable && (
+                                        {canAct && (
                                         <Button
                                           size="sm"
                                           variant="outline"

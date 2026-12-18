@@ -128,13 +128,28 @@ export function requireRole(minRole) {
   }
 }
 
-// A viewer's own dashboard layout is theirs to arrange; everything else is the
-// organization's data, which only the administrator may change.
-const PERSONAL_WRITE_PATHS = /^\/dashboard\/widgets(\/|$)/
+// What a viewer may change. Everything else is the organization's data, which
+// only the administrator may change:
+//   - their own dashboard layout;
+//   - alerts: change an alert's status, flag a new one, re-check alerts;
+//   - the schedule: upload a planning CSV (it never creates stations for a viewer).
+const VIEWER_WRITES = [
+  [/^(POST|PUT|DELETE)$/, /^\/dashboard\/widgets(\/|$)/],
+  [/^PUT$/, /^\/alerts\/[1-9][0-9]{0,9}\/status$/],
+  [/^POST$/, /^\/alerts(\/recompute)?$/],
+  [/^POST$/, /^\/planning\/import-csv$/],
+]
 
-/** Viewers may read everything in their organization; any change needs the administrator. */
+/** Viewers read their organization's data and may only make the changes listed above. */
 export function requireWriteRole(req, res, next) {
   if (SAFE_METHODS.has(req.method)) return next()
-  if (PERSONAL_WRITE_PATHS.test(req.path)) return next()
+  if (VIEWER_WRITES.some(([m, p]) => m.test(req.method) && p.test(req.path))) return next()
   return requireRole("admin")(req, res, next)
 }
+
+/** Cameras, video and camera events: the administrator, or a viewer the administrator allowed. */
+export function hasCameraAccess(user) {
+  return user?.role === "admin" || user?.can_view_cameras === true
+}
+
+export const NO_CAMERA_ACCESS = "You do not have camera access. Ask your organization's administrator for it."

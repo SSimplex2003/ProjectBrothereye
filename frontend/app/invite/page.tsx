@@ -5,7 +5,7 @@
 // and Referer headers. This page reads it, shows which organization the
 // invitation is for, and creates the viewer account once a password is chosen.
 
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { Loader2, ShieldCheck } from "lucide-react"
@@ -18,7 +18,7 @@ import { ApiError, acceptInvite, getAuthConfig, inspectInvite, type InviteDetail
 
 function readToken() {
   if (typeof window === "undefined") return null
-  const match = window.location.hash.match(/^#token=([A-Za-z0-9_-]{32,64})$/)
+  const match = window.location.hash.match(/^#token=([A-Za-z0-9_-]{64})$/)
   return match ? match[1] : null
 }
 
@@ -40,9 +40,16 @@ export default function InvitePage() {
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
+  // Read once (React runs effects twice in development) and keep it in memory only.
+  const tokenRef = useRef<string | null>(null)
+
   useEffect(() => {
-    const t = readToken()
+    if (!tokenRef.current) tokenRef.current = readToken()
+    const t = tokenRef.current
     setToken(t)
+    // Take the secret out of the address bar and history straight away; a reload
+    // then needs the link again, which is the safer trade.
+    if (t && window.location.hash) window.history.replaceState(null, "", "/invite")
     if (!t) {
       setLoadError("This invitation link is incomplete. Open the link from your invitation email again.")
       return
@@ -69,8 +76,6 @@ export default function InvitePage() {
     setBusy(true)
     try {
       await acceptInvite(token, password)
-      // The link is spent: take it out of the address bar and history.
-      window.history.replaceState(null, "", "/invite")
       await refresh()
       router.replace("/dashboard")
     } catch (err) {

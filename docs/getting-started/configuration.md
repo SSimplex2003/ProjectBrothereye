@@ -53,7 +53,7 @@ restart. Do not rotate `PROD_DB_PASSWORD` this way: the database keeps the old o
 | `SESSION_IDLE_SECONDS` | `900` (15 min) | A session ends after this long without a request. |
 | `SESSION_ABSOLUTE_SECONDS` | `43200` (12 h) | A session ends this long after sign-in, regardless of activity. |
 | `ALLOW_REGISTRATION` | `true` | Whether new organizations can be registered (*Register organization* on the sign-in page). Each registration creates an organization and its admin. Viewers always join by invitation, whatever this says. |
-| `APP_URL` | *(gateway origin of the request)* | Base address put in invitation links, for example `https://brothereye.factory.local`. Set it when the admin reaches the dashboard by a different name than the invitees will. |
+| `APP_URL` | *(gateway origin of the request)* | Base address put in invitation links, for example `https://brothereye.factory.local`. Must be `https://` and a bare origin; the API refuses to start otherwise, and links are only emailed when they are HTTPS. |
 | `INVITE_TTL_HOURS` | `72` | How long an invitation link stays valid. |
 | `SMTP_HOST` | *(empty)* | Mail server for invitations. Empty: nothing is emailed and the admin is shown the link to pass on. |
 | `SMTP_PORT` | `587` | Mail server port. |
@@ -61,6 +61,15 @@ restart. Do not rotate `PROD_DB_PASSWORD` this way: the database keeps the old o
 | `SMTP_USER`, `SMTP_PASSWORD` | *(empty)* | Mail server login, if it needs one. Keep the password in `.secrets\brothereye.env`. |
 | `SMTP_FROM` | *(empty)* | Sender address of the invitation emails. |
 | `SMTP_TLS_MIN_VERSION` | `TLSv1.3` | Set `TLSv1.2` only for a mail server that cannot do TLS 1.3. |
+
+**Sending invitations through Gmail.** Put this in `.secrets\brothereye.env` and restart:
+`SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`, `SMTP_SECURE=false`, `SMTP_USER=<the Gmail address>`,
+`SMTP_PASSWORD=<an app password>`, `SMTP_FROM=BrotherEye <the same address>`. Gmail needs an *app password*
+(Google Account → Security → 2-Step Verification → App passwords), not the account password. The email's
+subject is "Invite to BrotherEye: join <organization>", with a button and the plain link. The mailer refuses a
+server without STARTTLS or with a certificate it cannot verify, so the link never travels in clear text.
+Invitation tokens are 64 random characters, stored only as a SHA-256 hash, carried in the URL fragment (never
+sent to a server or kept in the address bar after the page reads it) and marked spent on first use.
 | `RATE_INVITES_MAX` | `20` | Invitations one admin may send per hour. |
 | `RATE_INVITE_TOKEN_IP_MAX` | `20` | Failed invitation-link attempts allowed per IP per 15 minutes. |
 | `RATE_LOGIN_IP_MAX` | `20` | Failed logins allowed per IP per 15 minutes. |

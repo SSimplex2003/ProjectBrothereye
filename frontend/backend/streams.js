@@ -23,6 +23,9 @@ import express from "express"
 import ffmpeg from "fluent-ffmpeg"
 import ffmpegStatic from "ffmpeg-static"
 import { z } from "zod"
+import { unsafeCameraSource } from "./camera-source.js"
+import { NO_CAMERA_ACCESS, hasCameraAccess } from "./auth/middleware.js"
+import { trackStream } from "./live-streams.js"
 
 ffmpeg.setFfmpegPath(ffmpegStatic)
 
@@ -140,6 +143,11 @@ function aiRegistration(db, zone) {
 export function createStreamRouter({ pool, logDbError }) {
   const router = express.Router()
 
+  // Every camera, video, snapshot and camera-event route: the administrator, or a
+  // viewer the administrator has allowed. Checked again on each request, so a
+  // revoked viewer is refused immediately (open streams are cut on revoke).
+  router.use((req, res, next) => (hasCameraAccess(req.user) ? next() : res.status(403).json({ error: NO_CAMERA_ACCESS })))
+
   const COLS = "id, name, ai_id, location, stream_url, mode, notes, created_at"
   const orgCameras = (org) =>
     pool.query(`SELECT ${COLS} FROM cameras WHERE organization_id = $1 ORDER BY name`, [org]).then((r) => r.rows)
@@ -158,6 +166,16 @@ export function createStreamRouter({ pool, logDbError }) {
     const cam = await orgCamera(req.user.organization_id, name)
     if (!cam) res.status(404).json({ error: "Camera not found" })
     return cam
+  }
+
+  /**
+   * After an AI server restart its cameras are only re-registered lazily. Make
+   * sure this camera is running before piping its video, so a station or
+   * dashboard link works without first opening the camera list.
+   */
+  async function ensureRunning(cam) {
+    const ai = await aiJson("GET", `/api/cameras/${encodeURIComponent(cam.ai_id)}`, null, 3000)
+    if (ai.status === 404) await aiJson("POST", "/api/cameras", aiRegistration(cam), 5000)
   }
 
   /** Video for viewers can be switched off in one place (VIEWERS_SEE_VIDEO). */
@@ -200,6 +218,8 @@ export function createStreamRouter({ pool, logDbError }) {
       const parsed = cameraCreate.safeParse(req.body)
       if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid camera" })
       const { id, source, label, zone } = parsed.data
+      const unsafe = await unsafeCameraSource(source)
+      if (unsafe) return res.status(400).json({ error: unsafe })
       const org = req.user.organization_id
       let cam
       try {
@@ -236,6 +256,10 @@ export function createStreamRouter({ pool, logDbError }) {
       const parsed = cameraUpdate.safeParse(req.body)
       if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid camera" })
       const u = parsed.data
+      if (u.source !== undefined) {
+        const unsafe = await unsafeCameraSource(u.source)
+        if (unsafe) return res.status(400).json({ error: unsafe })
+      }
       let updated
       try {
         const r = await pool.query(
@@ -284,7 +308,11 @@ export function createStreamRouter({ pool, logDbError }) {
     "/video/:id",
     wrap(async (req, res) => {
       const cam = await loadCamera(req, res)
-      if (cam && videoAllowed(req, res)) aiPipe(`/stream/${encodeURIComponent(cam.ai_id)}`, res)
+      if (cam && videoAllowed(req, res)) {
+        await ensureRunning(cam)
+        trackStream(req.user.id, res)
+        aiPipe(`/stream/${encodeURIComponent(cam.ai_id)}`, res)
+      }
     }),
   )
 
@@ -292,7 +320,10 @@ export function createStreamRouter({ pool, logDbError }) {
     "/snapshot/:id",
     wrap(async (req, res) => {
       const cam = await loadCamera(req, res)
-      if (cam && videoAllowed(req, res)) aiPipe(`/snapshot/${encodeURIComponent(cam.ai_id)}`, res)
+      if (cam && videoAllowed(req, res)) {
+        await ensureRunning(cam)
+        aiPipe(`/snapshot/${encodeURIComponent(cam.ai_id)}`, res)
+      }
     }),
   )
 
@@ -307,6 +338,7 @@ export function createStreamRouter({ pool, logDbError }) {
       if (req.user.role !== "admin") return res.status(403).json({ error: "Only your organization's administrator can open the raw camera feed" })
       if (!SOURCE.test(cam.stream_url)) return res.status(400).json({ error: "Camera has no network stream URL" })
 
+      trackStream(req.user.id, res)
       res.setHeader("Content-Type", "multipart/x-mixed-replace; boundary=ffmpeg")
       res.setHeader("Cache-Control", "no-store")
       const proc = ffmpeg(cam.stream_url)
@@ -352,11 +384,15 @@ export function createStreamRouter({ pool, logDbError }) {
     "/health",
     wrap(async (req, res) => {
       const mine = await orgCameras(req.user.organization_id)
-      const ai = await aiJson("GET", "/api/cameras", null, 4000)
-      if (!ai.ok) return res.json({ status: "offline", cameras_total: mine.length, cameras_connected: 0 })
+      const [ai, health] = await Promise.all([
+        aiJson("GET", "/api/cameras", null, 4000),
+        aiJson("GET", "/api/health", null, 4000),
+      ])
+      if (!ai.ok) return res.json({ status: "offline", cameras_total: mine.length, cameras_connected: 0, db_enabled: false })
       const names = new Set(mine.map((c) => c.ai_id))
       const connected = (ai.data.cameras || []).filter((c) => names.has(c.id) && c.connected).length
-      res.json({ status: "ok", cameras_total: mine.length, cameras_connected: connected })
+      // Only this organization's counts, plus whether the AI server logs to the database.
+      res.json({ status: "ok", cameras_total: mine.length, cameras_connected: connected, db_enabled: health.ok && health.data?.db_enabled === true })
     }),
   )
 

@@ -76,6 +76,13 @@ function proxyApi(req, res) {
       }
       delete out["x-powered-by"]
       res.writeHead(up.statusCode || 502, out)
+      // If the API cuts a response short (for example a video stream it closes
+      // when a viewer loses camera access), cut the browser's response too:
+      // pipe() alone would leave that connection open with nothing behind it.
+      up.on("error", () => res.destroy())
+      up.on("close", () => {
+        if (!up.complete) res.destroy()
+      })
       up.pipe(res)
     },
   )

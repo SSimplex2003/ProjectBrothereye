@@ -6,7 +6,7 @@ import Link from "next/link"
 import { Plus, RefreshCw, Pencil, Trash2, Factory, Bot, CheckCircle2, XCircle, ChevronRight } from "lucide-react"
 import { PageHeader } from "@/components/page-header"
 import { useAuth } from "@/components/auth-provider"
-import { canEdit } from "@/lib/auth-client"
+import { canEdit, canSeeCameras } from "@/lib/auth-client"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
@@ -28,7 +28,7 @@ export default function StationsPage() {
   const editable = canEdit(user)
   const { data: stations, error, isLoading, mutate } = useSWR("stations", fetchStations)
   const { data: templates } = useSWR("cycle-templates", () => fetchCycleTemplates())
-  const { data: aiCameras } = useSWR("ai-cameras", fetchStreamCameras, {
+  const { data: aiCameras } = useSWR(canSeeCameras(user) ? "ai-cameras" : null, fetchStreamCameras, {
     refreshInterval: 10000,
     onError: () => {} // Silently fail if stream server is down
   })

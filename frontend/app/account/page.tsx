@@ -1,18 +1,18 @@
 "use client"
 
 import { useState } from "react"
-import { Building2, KeyRound, Loader2, LogOut, ShieldCheck, ShieldOff, UserRound } from "lucide-react"
+import { Building2, KeyRound, Loader2, LogOut, ShieldCheck, ShieldOff, UserRound, Video } from "lucide-react"
 import { PageHeader } from "@/components/page-header"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Badge } from "@/components/ui/badge"
 import { useAuth } from "@/components/auth-provider"
-import { ApiError, ROLE_LABEL, changePassword, disableMfa, enableMfa, renameOrganization, startMfaSetup } from "@/lib/auth-client"
+import { ApiError, ROLE_LABEL, requestCameraAccess, changePassword, disableMfa, enableMfa, renameOrganization, startMfaSetup } from "@/lib/auth-client"
 
 const ROLE_TEXT = {
   admin: "You own this organization: you manage its data and invite its viewers.",
-  viewer: "Read-only access to this organization. Ask its administrator if something needs to change.",
+  viewer: "You see this organization's stations, planning and history, handle its alerts, export CSVs and upload schedules. Anything else is changed by its administrator.",
 } as const
 
 function errorText(err: unknown) {
@@ -264,6 +264,38 @@ function OrganizationForm({ current }: { current: string }) {
   )
 }
 
+function CameraAccess() {
+  const { user, refresh } = useAuth()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  if (!user) return null
+  if (user.camera_access) return <p className="text-sm">Your administrator has given you camera access.</p>
+  if (user.camera_access_requested) return <p className="text-sm">Request sent. Your administrator will see it on the Members page.</p>
+  return (
+    <div className="space-y-3">
+      <p className="text-sm text-muted-foreground">You do not see cameras or their video until your administrator allows it.</p>
+      <Button
+        disabled={busy}
+        onClick={async () => {
+          setBusy(true)
+          setError(null)
+          try {
+            await requestCameraAccess()
+            await refresh()
+          } catch (e) {
+            setError(errorText(e))
+          } finally {
+            setBusy(false)
+          }
+        }}
+      >
+        {busy ? "Sending..." : "Ask for camera access"}
+      </Button>
+      {error && <p className="text-sm text-destructive">{error}</p>}
+    </div>
+  )
+}
+
 export default function AccountPage() {
   const { user, signOut } = useAuth()
   if (!user) return null
@@ -285,6 +317,12 @@ export default function AccountPage() {
             </dd>
           </dl>
         </Section>
+
+        {user.role === "viewer" && (
+          <Section icon={Video} title="Camera access" description="Cameras are shown to viewers only with the administrator's permission.">
+            <CameraAccess />
+          </Section>
+        )}
 
         {user.role === "admin" && (
           <Section icon={Building2} title="Organization" description="Shown to your viewers and in invitation emails.">

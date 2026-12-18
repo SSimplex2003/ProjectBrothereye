@@ -11,12 +11,33 @@ planning, cycle templates and steps, alerts, activity and cycle logs) carries th
 | Role | Who | Read | Write (POST/PUT/PATCH/DELETE) | Members page |
 |---|---|---|---|---|
 | `admin` | the person who registered the organization; exactly one per organization | yes | yes | yes |
-| `viewer` | someone the admin invited by email | yes | only their own dashboard layout (`403 Your role does not allow this action` elsewhere) | no |
+| `viewer` | someone the admin invited by email | stations, planning, cycle templates, alerts, history; **cameras only if the admin allows it** | alerts (change status, flag one, re-check), the schedule CSV upload, their own dashboard layout; `403` for everything else | no |
 
 There is no other role and nobody can be promoted: a unique index allows one admin per organization. Roles and
-organization are checked by the API on every request (`auth/middleware.js` → `requireWriteRole`, `requireRole`).
-The dashboard hides the controls a viewer cannot use (add/edit/delete buttons, CSV import, alert status, the
-Members page), but the API is the authority.
+organization are checked by the API on every request (`auth/middleware.js` → `requireWriteRole`, `requireRole`,
+`hasCameraAccess`). The dashboard hides the controls a viewer cannot use (add/edit/delete buttons, the Members
+page, camera pages), but the API is the authority.
+
+What a viewer may change is an explicit list in `auth/middleware.js` (`VIEWER_WRITES`):
+
+| Method | Path |
+|---|---|
+| `PUT` | `/api/alerts/<id>/status` |
+| `POST` | `/api/alerts`, `/api/alerts/recompute` |
+| `POST` | `/api/planning/import-csv` (fills in existing stations only; an unknown station is reported, never created) |
+| `POST/PUT/DELETE` | `/api/dashboard/widgets...` (their own layout) |
+
+The CSV export on History is built in the browser from data the viewer can already read.
+
+**Camera access.** A viewer sees no camera, video, snapshot or camera event until the organization's admin turns
+on **Cameras** for them on the Members page (`PATCH /api/users/<id> {"can_view_cameras": true}`, migration
+`008_viewer_camera_access.sql`). Without it `/api/cameras*` and every `/api/stream/*` route answer `403`, and
+stations come back with `camera_id`, `camera_name` and the stream URLs set to `null`. A viewer can ask for access
+(`POST /api/auth/camera-access/request`, body `{}`); the admin sees it as **Requested** on Members. A request
+grants nothing by itself. Access is checked on every request, so removing it applies at once, and any video
+stream the viewer still has open is cut (`backend/live-streams.js`); deactivating or removing the viewer does the
+same. Even with access, a viewer never gets the camera's source URL or the raw RTSP feed and cannot add, edit or
+delete cameras.
 
 ## Organization isolation
 
@@ -39,8 +60,13 @@ writes, so the AI server needs no changes.
 
 - The camera's source URL (which may contain the camera's own username and password) is returned only to the
   organization's admin. Viewers never get `source`, `stream_url` or the raw `/api/stream/rtsp/<name>` feed
-  (`403`). Everyone watches video through `/api/stream/video/<name>`; viewers may watch it read-only
-  (`VIEWERS_SEE_VIDEO` in `streams.js` turns that off).
+  (`403`). Video goes through `/api/stream/video/<name>`, for the admin and for viewers the admin gave camera
+  access. The AI server's log shows camera sources with the username and password replaced by `***`.
+- A camera source must not point the AI server at this machine or at link-local / cloud-metadata addresses:
+  `localhost`, `127.0.0.0/8`, `0.0.0.0`, `::1`, `169.254.0.0/16`, `fe80::/10` and multicast are refused, also when
+  written as `2130706433` or `0x7f.1` or reached through a public name that resolves there (`backend/camera-source.js`).
+  Private LAN addresses stay allowed, since that is where IP cameras live. A name that does not resolve when the
+  camera is saved is accepted, so DNS that changes later (rebinding) is not covered.
 - A station may only reference one of its organization's cameras, and its stream URL must be a relay path
   (`/api/stream/video/<name>` or `/api/stream/rtsp/<name>`).
 

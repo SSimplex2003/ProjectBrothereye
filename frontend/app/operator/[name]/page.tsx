@@ -8,7 +8,7 @@ import Link from "next/link"
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, Legend } from "recharts"
 import { PageHeader } from "@/components/page-header"
 import { useAuth } from "@/components/auth-provider"
-import { canEdit } from "@/lib/auth-client"
+import { canEdit, canHandleAlerts } from "@/lib/auth-client"
 import { StatusBadge } from "@/components/status-badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -603,7 +603,7 @@ export default function OperatorDetailPage({ params }: { params: Promise<{ name:
                             </p>
                           </div>
                         </div>
-                        {editable && (
+                        {canHandleAlerts(user) && (
                         <Button
                           size="sm"
                           variant="outline"

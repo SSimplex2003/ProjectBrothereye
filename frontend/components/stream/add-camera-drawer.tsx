@@ -138,7 +138,7 @@ export function AddCameraDrawer({ open, onOpenChange, onSubmit }: AddCameraDrawe
               id="id"
               name="id"
               placeholder="security-cam-1"
-              pattern="[a-z0-9-]+"
+              pattern="[a-z0-9\-]+"
               required
               className="lowercase"
             />

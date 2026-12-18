@@ -54,6 +54,12 @@ export function safeEqual(a, b) {
 
 export const TOKEN_PATTERN = /^[A-Za-z0-9_-]{32,64}$/
 
+// Invitation links: 48 random bytes = exactly 64 base64url characters (384 bits).
+// Only the SHA-256 is stored; a spent or revoked token keeps its row (marked, never
+// deleted), so the same value can never be accepted again.
+export const INVITE_TOKEN_BYTES = 48
+export const INVITE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{64}$/
+
 // ---------------------------------------------------------------------------
 // Secret encryption (TOTP secrets at rest): AES-256-GCM, key derived from
 // AUTH_SECRET, user id bound in as additional authenticated data.

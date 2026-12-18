@@ -5,7 +5,7 @@ import useSWR from "swr"
 import { Calendar, RefreshCw, AlertTriangle, Bell, CheckCircle2, Clock, Filter, Zap, UserX, Timer, Trophy, Coffee, Activity } from "lucide-react"
 import { PageHeader } from "@/components/page-header"
 import { useAuth } from "@/components/auth-provider"
-import { canEdit } from "@/lib/auth-client"
+import { canHandleAlerts } from "@/lib/auth-client"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
@@ -45,7 +45,8 @@ const STATUS_COLORS: Record<string, string> = {
 export default function AlertsPage() {
   const { user } = useAuth()
   // Viewers read; only the organization's administrator changes anything.
-  const editable = canEdit(user)
+  // Every member handles alerts: change status and re-check.
+  const canAct = canHandleAlerts(user)
   const [selectedDate, setSelectedDate] = useState<string>(new Date().toISOString().split("T")[0])
   const [statusFilter, setStatusFilter] = useState<string>("all")
   const [typeFilter, setTypeFilter] = useState<string>("all")
@@ -114,7 +115,7 @@ export default function AlertsPage() {
           <RefreshCw className="h-4 w-4" />
           Refresh
         </Button>
-        {editable && (
+        {canAct && (
         <Button
           size="sm"
           onClick={handleRecompute}
@@ -279,7 +280,7 @@ export default function AlertsPage() {
                             <Select
                               value={alert.status}
                               onValueChange={(value) => handleStatusChange(alert.id, value as Alert["status"])}
-                              disabled={!editable}
+                              disabled={!canAct}
                             >
                               <SelectTrigger className="w-32 h-8">
                                 <SelectValue />

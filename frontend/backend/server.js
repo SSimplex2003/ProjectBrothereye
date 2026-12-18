@@ -2,8 +2,10 @@
 import express from "express"
 import pg from "pg"
 import { ensureAuthSchema, errorHandler, installAuth, installEarlyMiddleware } from "./auth/index.js"
+import { NO_CAMERA_ACCESS, hasCameraAccess } from "./auth/middleware.js"
 import { CSV_LIMIT_BYTES, CsvRejected, checkCsvRequest, parseCsv, sniffCsv, toPlanningEntries } from "./csv-import.js"
 import { CAMERA_NAME, aiIdFor, createStreamRouter } from "./streams.js"
+import { unsafeCameraSource } from "./camera-source.js"
 
 const { Pool } = pg
 
@@ -94,6 +96,25 @@ function cameraForRole(req, row) {
   return row
 }
 
+/** Viewers without camera access see stations, but nothing about their camera. */
+function stationForUser(req, row) {
+  if (row && !hasCameraAccess(req.user)) {
+    row.camera_id = null
+    row.camera_name = null
+    row.camera_stream_url = null
+    row.camera_stream_url_default = null
+    row.camera_mode = null
+  }
+  return row
+}
+
+/** Camera routes answer 403 to a viewer the administrator has not given camera access. */
+function cameraAccess(req, res) {
+  if (hasCameraAccess(req.user)) return true
+  res.status(403).json({ error: NO_CAMERA_ACCESS })
+  return false
+}
+
 // DB test on startup
 async function testDb() {
   try {
@@ -118,6 +139,7 @@ app.use("/api/stream", createStreamRouter({ pool, logDbError }))
 
 // GET /api/cameras - list all cameras
 app.get("/api/cameras", async (req, res) => {
+  if (!cameraAccess(req, res)) return
   try {
     const result = await pool.query(
       `SELECT id, name, location, stream_url, mode, notes, created_at
@@ -134,6 +156,7 @@ app.get("/api/cameras", async (req, res) => {
 
 // GET /api/cameras/:id - get single camera
 app.get("/api/cameras/:id", async (req, res) => {
+  if (!cameraAccess(req, res)) return
   try {
     const { id } = req.params
     const result = await pool.query(
@@ -165,6 +188,8 @@ app.post("/api/cameras", async (req, res) => {
     if (!/^((rtsps?|https?):\/\/\S{1,2000}|[0-9])$/i.test(String(stream_url))) {
       return res.status(400).json({ error: "stream_url must be an rtsp://, rtsps://, http:// or https:// URL" })
     }
+    const unsafe = await unsafeCameraSource(stream_url)
+    if (unsafe) return res.status(400).json({ error: unsafe })
 
     if (!["mjpeg", "hls", "webrtc", "rtsp"].includes(mode || "mjpeg")) {
       return res.status(400).json({ error: "mode must be one of: mjpeg, hls, webrtc, rtsp" })
@@ -200,6 +225,10 @@ app.put("/api/cameras/:id", async (req, res) => {
     }
     if (stream_url != null && !/^((rtsps?|https?):\/\/\S{1,2000}|[0-9])$/i.test(String(stream_url))) {
       return res.status(400).json({ error: "stream_url must be an rtsp://, rtsps://, http:// or https:// URL" })
+    }
+    if (stream_url != null) {
+      const unsafe = await unsafeCameraSource(stream_url)
+      if (unsafe) return res.status(400).json({ error: unsafe })
     }
 
     const result = await pool.query(
@@ -440,7 +469,7 @@ app.get("/api/stations", async (req, res) => {
       WHERE s.organization_id = $1
       ORDER BY s.name
     `, [orgOf(req)])
-    res.json(result.rows)
+    res.json(result.rows.map((row) => stationForUser(req, row)))
   } catch (error) {
     logDbError("Error fetching stations", error)
     res.status(500).json({ error: "Failed to fetch stations" })
@@ -494,7 +523,7 @@ app.get("/api/stations/:id", async (req, res) => {
     if (result.rows.length === 0) {
       return res.status(404).json({ error: "Station not found" })
     }
-    res.json(result.rows[0])
+    res.json(stationForUser(req, result.rows[0]))
   } catch (error) {
     logDbError("Error fetching station", error)
     res.status(500).json({ error: "Failed to fetch station" })
@@ -528,7 +557,7 @@ app.put("/api/stations/:id", async (req, res) => {
     if (result.rows.length === 0) {
       return res.status(404).json({ error: "Station not found" })
     }
-    res.json(result.rows[0])
+    res.json(stationForUser(req, result.rows[0]))
   } catch (error) {
     logDbError("Error updating station", error)
     if (error.code === "23505") {
@@ -794,8 +823,13 @@ app.post(
           continue
         }
 
-        // Auto-create station if it doesn't exist
+        // Auto-create station if it doesn't exist (administrator only: a viewer's
+        // schedule upload may fill in existing stations, never add new ones).
         let stationId = stationMap[station_name.toLowerCase()]
+        if (!stationId && req.user.role !== "admin") {
+          errors.push(`Unknown station "${station_name}": only your administrator can add stations`)
+          continue
+        }
         if (!stationId) {
           const newStation = await client.query(
             `INSERT INTO stations (name, station_type, has_robot, is_active, notes, organization_id)

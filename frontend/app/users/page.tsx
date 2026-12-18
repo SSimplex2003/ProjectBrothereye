@@ -19,6 +19,7 @@ import {
   removeViewer,
   revokeInvite,
   setViewerActive,
+  setViewerCameraAccess,
   type ManagedUser,
   type PendingInvitation,
 } from "@/lib/auth-client"
@@ -116,6 +117,19 @@ export default function UsersPage() {
     }
   }
 
+  async function toggleCameras(target: ManagedUser, allowed: boolean) {
+    try {
+      await setViewerCameraAccess(target.id, allowed)
+      await mutate()
+      toast({
+        title: allowed ? "Camera access granted" : "Camera access removed",
+        description: allowed ? `${target.email} can now see cameras.` : `${target.email} no longer sees cameras; open streams were closed.`,
+      })
+    } catch (err) {
+      toast({ title: "Update failed", description: errText(err), variant: "destructive" })
+    }
+  }
+
   async function remove(target: ManagedUser) {
     if (!window.confirm(`Remove ${target.email}? Their account is deleted and they are signed out.`)) return
     try {
@@ -152,7 +166,7 @@ export default function UsersPage() {
     <div>
       <PageHeader
         title="Members"
-        description={`People in ${user.organization.name}. Viewers see everything read-only and join only through an invitation.`}
+        description={`People in ${user.organization.name}. Viewers join only through an invitation; they handle alerts and upload schedules, and see cameras only if you allow it.`}
       />
       <div className="space-y-6 p-4 sm:p-6 lg:p-8">
         <InviteForm onInvited={() => mutate()} />
@@ -203,6 +217,7 @@ export default function UsersPage() {
                     <th className="px-4 py-3">Role</th>
                     <th className="px-4 py-3">2FA</th>
                     <th className="px-4 py-3">Last sign-in</th>
+                    <th className="px-4 py-3">Cameras</th>
                     <th className="px-4 py-3">Active</th>
                     <th className="px-4 py-3"><span className="sr-only">Actions</span></th>
                   </tr>
@@ -222,6 +237,20 @@ export default function UsersPage() {
                         </td>
                         <td className="px-4 py-3">{u.mfa_enabled ? <Badge>On</Badge> : <Badge variant="outline">Off</Badge>}</td>
                         <td className="px-4 py-3 text-muted-foreground">{formatDate(u.last_login_at)}</td>
+                        <td className="px-4 py-3">
+                          {isViewer ? (
+                            <div className="flex items-center gap-2">
+                              <Switch
+                                checked={u.can_view_cameras}
+                                aria-label={`${u.can_view_cameras ? "Remove camera access for" : "Give camera access to"} ${u.email}`}
+                                onCheckedChange={(checked) => toggleCameras(u, checked)}
+                              />
+                              {!u.can_view_cameras && u.camera_access_requested_at && <Badge>Requested</Badge>}
+                            </div>
+                          ) : (
+                            <span className="text-muted-foreground">Always</span>
+                          )}
+                        </td>
                         <td className="px-4 py-3">
                           {isViewer ? (
                             <Switch

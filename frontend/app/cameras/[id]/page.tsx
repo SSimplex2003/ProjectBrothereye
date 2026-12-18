@@ -27,6 +27,7 @@ import { Label } from "@/components/ui/label"
 import { getStreamUrl } from "@/lib/stream-server"
 import type { StreamCamera, CameraEvent } from "@/lib/stream-server"
 import { EditCameraDrawer } from "@/components/stream/edit-camera-drawer"
+import { CameraAccessGate } from "@/components/camera-access-gate"
 
 async function fetchCamera(id: string): Promise<StreamCamera> {
   const res = await apiFetch(`/api/stream/cameras/${encodeURIComponent(id)}`)
@@ -63,7 +64,7 @@ async function updateCamera(id: string, updates: { source?: string | number; lab
   return data.camera
 }
 
-export default function CameraDetailPage({ params }: { params: Promise<{ id: string }> }) {
+function CameraDetailPageInner({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params)
   const router = useRouter()
   const { user } = useAuth()
@@ -397,5 +398,13 @@ export default function CameraDetailPage({ params }: { params: Promise<{ id: str
         onSubmit={handleUpdateCamera}
       />
     </div>
+  )
+}
+
+export default function CameraDetailPage(props: { params: Promise<{ id: string }> }) {
+  return (
+    <CameraAccessGate>
+      <CameraDetailPageInner {...props} />
+    </CameraAccessGate>
   )
 }

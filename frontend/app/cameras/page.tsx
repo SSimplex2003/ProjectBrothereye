@@ -12,6 +12,7 @@ import { CameraGrid } from "@/components/stream/camera-grid"
 import { AddCameraDrawer } from "@/components/stream/add-camera-drawer"
 import { ConnectionStatus } from "@/components/stream/connection-status"
 import type { StreamCamera, StreamCameraCreate } from "@/lib/stream-server"
+import { CameraAccessGate } from "@/components/camera-access-gate"
 
 async function fetchStreamCameras(): Promise<StreamCamera[]> {
   const res = await apiFetch("/api/stream/cameras")
@@ -44,7 +45,7 @@ async function deleteCamera(id: string): Promise<void> {
   }
 }
 
-export default function CamerasPage() {
+function CamerasPageInner() {
   const router = useRouter()
   const { user } = useAuth()
   // Viewers read; only the organization's administrator changes anything.
@@ -140,5 +141,13 @@ export default function CamerasPage() {
         onSubmit={handleAddCamera}
       />
     </div>
+  )
+}
+
+export default function CamerasPage() {
+  return (
+    <CameraAccessGate>
+      <CamerasPageInner />
+    </CameraAccessGate>
   )
 }

@@ -14,6 +14,8 @@ import { audit, emailHash } from "./audit.js"
 import { clearSessionCookie, readCsrfCookie, readSessionId, setCsrfCookie, setSessionCookie } from "./cookies.js"
 import {
   TOKEN_PATTERN,
+  INVITE_TOKEN_BYTES,
+  INVITE_TOKEN_PATTERN,
   decryptSecret,
   encryptSecret,
   generateTotpSecret,
@@ -28,6 +30,7 @@ import {
 import { mailConfigured, sendInvite } from "./mailer.js"
 import { gatewayOrigin, requireAuth, requireCsrf, requireRole } from "./middleware.js"
 import { SlidingWindowLimiter, sendTooMany } from "./rate-limit.js"
+import { endUserStreams } from "../live-streams.js"
 
 // ---------------------------------------------------------------------------
 // Validation (strict: unknown fields are rejected, input is never echoed back)
@@ -67,7 +70,11 @@ const schemas = {
   inviteInspect: z.object({ token: inviteToken }).strict(),
   inviteAccept: z.object({ token: inviteToken, password: newPassword }).strict(),
   invite: z.object({ email }).strict(),
-  userUpdate: z.object({ is_active: z.boolean() }).strict(),
+  userUpdate: z
+    .object({ is_active: z.boolean().optional(), can_view_cameras: z.boolean().optional() })
+    .strict()
+    .refine((b) => b.is_active !== undefined || b.can_view_cameras !== undefined, { message: "Nothing to change" }),
+  empty: z.object({}).strict(),
   organization: z.object({ name: organizationName }).strict(),
 }
 
@@ -93,6 +100,9 @@ export function publicUser(u) {
     role: u.role,
     mfa_enabled: Boolean(u.mfa_enabled ?? u.totp_enabled),
     organization: { id: u.organization_id, name: u.organization_name },
+    // Viewers see cameras only when the administrator allowed it.
+    camera_access: u.role === "admin" || u.can_view_cameras === true,
+    camera_access_requested: u.role !== "admin" && !u.can_view_cameras && Boolean(u.camera_access_requested_at),
   }
 }
 
@@ -237,7 +247,7 @@ export function createAuthRouter({ pool, sessions }) {
 
       const { rows } = await pool.query(
         `SELECT u.id, u.email, u.password_hash, u.role, u.is_active, u.totp_enabled, u.totp_secret_enc, u.totp_last_step,
-                u.organization_id, o.name AS organization_name
+                u.organization_id, o.name AS organization_name, u.can_view_cameras, u.camera_access_requested_at
            FROM users u LEFT JOIN organizations o ON o.id = u.organization_id
           WHERE u.email = $1`,
         [body.email],
@@ -311,7 +321,7 @@ export function createAuthRouter({ pool, sessions }) {
       if (inviteLimited(req, res)) return
       const body = parse(schemas.inviteInspect, req, res)
       if (!body) return
-      if (!TOKEN_PATTERN.test(body.token)) return inviteFailed(req, res, "invite_inspect", "malformed")
+      if (!INVITE_TOKEN_PATTERN.test(body.token)) return inviteFailed(req, res, "invite_inspect", "malformed")
       const { rows } = await pool.query(
         `SELECT i.email, i.expires_at, o.name AS organization_name
            FROM invitations i JOIN organizations o ON o.id = i.organization_id
@@ -331,7 +341,7 @@ export function createAuthRouter({ pool, sessions }) {
       if (inviteLimited(req, res)) return
       const body = parse(schemas.inviteAccept, req, res)
       if (!body) return
-      if (!TOKEN_PATTERN.test(body.token)) return inviteFailed(req, res, "invite_accept", "malformed")
+      if (!INVITE_TOKEN_PATTERN.test(body.token)) return inviteFailed(req, res, "invite_accept", "malformed")
 
       const passwordHash = await hashPassword(body.password)
       const client = await pool.connect()
@@ -381,6 +391,23 @@ export function createAuthRouter({ pool, sessions }) {
   })
 
   // GET /api/auth/me - restore the session on page load
+  // POST /api/auth/camera-access/request - a viewer asks the administrator for camera access
+  router.post("/camera-access/request", requireAuth, requireCsrf, async (req, res, next) => {
+    try {
+      if (!parse(schemas.empty, req, res)) return
+      if (req.user.role !== "viewer") return res.status(400).json({ error: "Only viewers need to ask for camera access" })
+      if (req.user.can_view_cameras) return res.status(200).json({ status: "granted" })
+      await pool.query(
+        "UPDATE users SET camera_access_requested_at = COALESCE(camera_access_requested_at, NOW()) WHERE id = $1 AND role = 'viewer'",
+        [req.user.id],
+      )
+      audit(req, "camera_access_request", { outcome: "success", user_id: req.user.id, organization_id: req.user.organization_id })
+      res.status(202).json({ status: "requested" })
+    } catch (e) {
+      next(e)
+    }
+  })
+
   router.get("/me", requireAuth, (req, res) => {
     res.json({ user: publicUser(req.user), csrf_token: req.authSession.csrfToken })
   })
@@ -534,7 +561,8 @@ export function createUsersRouter({ pool, sessions }) {
   const router = express.Router()
   router.use(requireAuth, requireRole("admin"), requireCsrf)
 
-  const MEMBER_COLS = "id, email, role, is_active, totp_enabled AS mfa_enabled, created_at, last_login_at"
+  const MEMBER_COLS =
+    "id, email, role, is_active, totp_enabled AS mfa_enabled, created_at, last_login_at, can_view_cameras, camera_access_requested_at"
 
   // GET /api/users -> { members, invitations } (pending invitations only)
   router.get("/", async (req, res, next) => {
@@ -572,7 +600,7 @@ export function createUsersRouter({ pool, sessions }) {
       const member = await pool.query("SELECT 1 FROM users WHERE email = $1 AND organization_id = $2", [body.email, org])
       if (member.rows.length) return res.status(409).json({ error: "This person is already a member of your organization" })
 
-      const token = randomToken(32)
+      const token = randomToken(INVITE_TOKEN_BYTES)
       const client = await pool.connect()
       let invitation
       try {
@@ -604,7 +632,8 @@ export function createUsersRouter({ pool, sessions }) {
       let emailed = false
       let mailError = false
       try {
-        emailed = await sendInvite({
+        // Never email a link that would travel over plain HTTP.
+        if (url.startsWith("https://")) emailed = await sendInvite({
           to: body.email,
           organizationName: req.user.organization_name,
           inviterEmail: req.user.email,
@@ -668,16 +697,28 @@ export function createUsersRouter({ pool, sessions }) {
       if (id === null) return
       const body = parse(schemas.userUpdate, req, res)
       if (!body) return
+      const camera = body.can_view_cameras !== undefined
       const { rows } = await pool.query(
-        `UPDATE users SET is_active = $3
+        `UPDATE users
+            SET is_active = COALESCE($3, is_active),
+                can_view_cameras = COALESCE($4, can_view_cameras),
+                camera_access_requested_at = CASE WHEN $5::boolean THEN NULL ELSE camera_access_requested_at END
           WHERE id = $1 AND organization_id = $2 AND role = 'viewer'
           RETURNING ${MEMBER_COLS}`,
-        [id, req.user.organization_id, body.is_active],
+        [id, req.user.organization_id, body.is_active ?? null, body.can_view_cameras ?? null, camera],
       )
       if (!rows.length) return res.status(404).json({ error: "User not found" })
-      // A change of status ends that user's sessions, so it applies immediately.
-      await sessions.destroyAllForUser(id)
-      audit(req, "user_update", { outcome: "success", user_id: req.user.id, target_user_id: id, is_active: body.is_active })
+      // Deactivation ends that user's sessions, so it applies immediately; losing
+      // camera access or the account also cuts any video stream still open.
+      if (body.is_active === false) await sessions.destroyAllForUser(id)
+      if (body.is_active === false || body.can_view_cameras === false) endUserStreams(id)
+      audit(req, "user_update", {
+        outcome: "success",
+        user_id: req.user.id,
+        target_user_id: id,
+        ...(body.is_active !== undefined ? { is_active: body.is_active } : {}),
+        ...(camera ? { can_view_cameras: body.can_view_cameras } : {}),
+      })
       res.json(rows[0])
     } catch (e) {
       next(e)
@@ -695,6 +736,7 @@ export function createUsersRouter({ pool, sessions }) {
       )
       if (!rows.length) return res.status(404).json({ error: "User not found" })
       await pool.query("DELETE FROM dashboard_widgets WHERE user_id = $1", [String(id)])
+      endUserStreams(id)
       audit(req, "user_remove", { outcome: "success", user_id: req.user.id, target_user_id: id })
       res.status(204).end()
     } catch (e) {

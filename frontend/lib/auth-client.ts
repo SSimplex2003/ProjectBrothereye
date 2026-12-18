@@ -24,6 +24,10 @@ export interface SessionUser {
   role: Role
   mfa_enabled: boolean
   organization: Organization
+  /** Admins always; viewers only when the administrator allowed it. */
+  camera_access: boolean
+  /** A viewer asked for camera access and is waiting for the administrator. */
+  camera_access_requested: boolean
 }
 
 export const ROLE_LABEL: Record<Role, string> = { admin: "Administrator", viewer: "Viewer" }
@@ -31,6 +35,16 @@ export const ROLE_LABEL: Record<Role, string> = { admin: "Administrator", viewer
 /** True when the signed-in user may change the organization's data. */
 export function canEdit(user: SessionUser | null | undefined) {
   return user?.role === "admin"
+}
+
+/** Cameras, video and camera events: the administrator, or a viewer they allowed. */
+export function canSeeCameras(user: SessionUser | null | undefined) {
+  return user?.role === "admin" || user?.camera_access === true
+}
+
+/** Alerts (status, flag, re-check) and the schedule CSV upload: every member. */
+export function canHandleAlerts(user: SessionUser | null | undefined) {
+  return Boolean(user)
 }
 
 export interface AuthConfig {
@@ -275,6 +289,8 @@ export interface ManagedUser {
   mfa_enabled: boolean
   created_at: string
   last_login_at: string | null
+  can_view_cameras: boolean
+  camera_access_requested_at: string | null
 }
 
 export interface PendingInvitation {
@@ -326,6 +342,27 @@ export async function setViewerActive(id: number, isActive: boolean): Promise<Ma
   })
   if (!res.ok) throw await toApiError(res)
   return res.json()
+}
+
+export async function setViewerCameraAccess(id: number, allowed: boolean): Promise<ManagedUser> {
+  const res = await apiFetch(`${API_BASE}/api/users/${id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ can_view_cameras: allowed }),
+  })
+  if (!res.ok) throw await toApiError(res)
+  return res.json()
+}
+
+/** A viewer asks their administrator for camera access. */
+export async function requestCameraAccess(): Promise<"requested" | "granted"> {
+  const res = await apiFetch(`${API_BASE}/api/auth/camera-access/request`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  })
+  if (!res.ok) throw await toApiError(res)
+  return (await res.json()).status
 }
 
 export async function removeViewer(id: number) {

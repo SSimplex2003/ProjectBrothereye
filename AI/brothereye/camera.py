@@ -10,6 +10,12 @@ import cv2
 import numpy as np
 
 from brothereye import config as cfg
+
+
+def redact_source(source) -> str:
+    """A camera URL for logs: user name and password replaced, so they never reach a log file."""
+    import re
+    return re.sub(r"//[^/@\s]*@", "//***:***@", str(source))
 from brothereye import crops as crop_utils
 from brothereye.database import PgWriter
 from brothereye.detection import (
@@ -206,7 +212,7 @@ class CameraWorker:
 
     def _read_loop(self) -> None:
         """Decode the stream as fast as it arrives; keep only the newest frame."""
-        log.info("[%s] Starting (source=%s)", self.camera_id, self.source)
+        log.info("[%s] Starting (source=%s)", self.camera_id, redact_source(self.source))
         cap      = None
         backoff  = 2.0
         last_t   = time.time()

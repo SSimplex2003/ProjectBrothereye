@@ -233,6 +233,17 @@ for (const [path, ok] of QUERY_ATTACKS) {
 }
 r = await alice.req("POST", "/api/cameras", { name: "x'; DROP TABLE cameras;--", stream_url: "rtsp://10.0.0.1/a" })
 check("camera name with SQL refused by validation", r.status === 400 && noLeak(r))
+
+// SSRF: any organization's admin may add cameras, so a camera source must never
+// point the AI server at this machine or at link-local / metadata addresses.
+const SSRF = ["http://127.0.0.1:5000/api/cameras", "rtsp://127.0.0.1:3001/api/auth/me", "rtsp://localhost/a", "http://[::1]/",
+  "rtsp://2130706433/a", "http://0x7f.1/", "http://169.254.169.254/latest/meta-data/", "rtsp://0.0.0.0/a", "http://app.localhost/"]
+for (const u of SSRF) {
+  r = await alice.req("POST", "/api/cameras", { name: `ssrf${crypto.randomBytes(3).toString("hex")}`, stream_url: u })
+  check(`camera source ${u} refused (SSRF)`, r.status === 400, `${r.status} ${r.text.slice(0, 80)}`)
+  r = await alice.req("POST", "/api/stream/cameras", { id: `ssrf${crypto.randomBytes(3).toString("hex")}`, source: u })
+  check(`stream camera source ${u} refused (SSRF)`, r.status === 400, `${r.status} ${r.text.slice(0, 80)}`)
+}
 await tablesIntact("after data payloads")
 
 // ===========================================================================
@@ -390,7 +401,7 @@ r = await attacker.req("POST", "/api/auth/register", { organization_name: "Mass"
 check("registration with role/is_active/organization_id rejected", r.status === 422)
 r = await new Client("x").acceptInvite(carolToken)
 check("carol's used invitation cannot be replayed", r.status === 400)
-for (const token of ["' OR '1'='1", "x' UNION SELECT token_hash FROM invitations--", "A".repeat(43) + "'", "../" + "A".repeat(40), crypto.createHash("sha256").update(carolToken).digest("hex")]) {
+for (const token of ["' OR '1'='1", "x' UNION SELECT token_hash FROM invitations--", "A".repeat(64) + "'", "A".repeat(63), "A".repeat(65), "../" + "A".repeat(40), crypto.createHash("sha256").update(carolToken).digest("hex")]) {
   r = await new Client("x").acceptInvite(token)
   check(`forged invitation token ${token.slice(0, 30)} refused`, r.status === 400 && noLeak(r), `${r.status} ${r.text}`)
 }
@@ -444,6 +455,22 @@ check("owner fields in the body are ignored", r.status === 201)
 const bobCam = r.data
 r = await alice.req("GET", "/api/cameras")
 check("alice does not get bob's camera even though he named her organization", r.status === 200 && !r.data.some((c) => c.id === bobCam.id))
+r = await carol.req("GET", "/api/cameras")
+check("carol (viewer, no camera access yet) is refused cameras", r.status === 403 && !r.text.includes("alice"))
+r = await carol.req("GET", "/api/stream/video/alice-cam")
+check("carol without camera access gets no video", r.status === 403)
+r = await carol.req("POST", "/api/auth/camera-access/request", { grant: true, can_view_cameras: true })
+check("carol cannot smuggle a grant into her request", r.status === 422)
+r = await carol.req("PATCH", `/api/users/${ids.carol}`, { can_view_cameras: true })
+check("carol cannot grant herself camera access", r.status === 403)
+r = await carol.req("PUT", "/api/alerts/1/status", { status: "Resolved", can_view_cameras: true })
+await carol.req("GET", "/api/auth/me")
+r = await carol.req("GET", "/api/cameras")
+check("an alert write does not open cameras", r.status === 403)
+r = await bob.req("PATCH", `/api/users/${ids.carol}`, { can_view_cameras: true })
+check("bob cannot grant camera access to alice's viewer", r.status === 404)
+r = await alice.req("PATCH", `/api/users/${ids.carol}`, { can_view_cameras: true })
+check("alice grants carol camera access", r.status === 200 && r.data.can_view_cameras === true)
 r = await carol.req("GET", "/api/cameras")
 check("carol (alice's viewer) sees alice's camera without its source", r.status === 200 && r.data.some((c) => c.id === aliceCam.id) && !r.text.includes("alice-secret-path"))
 r = await carol.req("GET", "/api/stream/cameras")
