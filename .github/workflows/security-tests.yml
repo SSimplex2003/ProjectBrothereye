@@ -90,17 +90,20 @@ jobs:
         working-directory: frontend/backend
         run: node tests/auth.e2e.mjs http://127.0.0.1:3001
 
-      - name: Restart API (fresh rate limits)
-        working-directory: frontend/backend
+      # Each suite starts from an empty database (it registers the same test
+      # accounts) and a fresh API process (fresh rate limits).
+      - name: Fresh database and API for the attack tests
         run: |
           pkill -f "node server.js" || true
-          sleep 1
-          node server.js >> "$RUNNER_TEMP/api.log" 2>&1 &
+          PGPASSWORD="$DB_PASSWORD" psql -h "$DB_HOST" -U "$DB_USER" -d postgres -c "CREATE DATABASE factory_attacks"
+          echo "DB_NAME=factory_attacks" >> "$GITHUB_ENV"
+          cd frontend && DB_NAME=factory_attacks node scripts/run-migrations.js
+          cd backend && DB_NAME=factory_attacks node server.js >> "$RUNNER_TEMP/api.log" 2>&1 &
           for i in $(seq 1 60); do
             curl -fs http://127.0.0.1:3001/api/auth/csrf > /dev/null && exit 0
             sleep 1
           done
-          echo "API did not restart"; exit 1
+          echo "API did not restart"; tail -n 30 "$RUNNER_TEMP/api.log"; exit 1
 
       - name: Attack tests
         working-directory: frontend/backend
