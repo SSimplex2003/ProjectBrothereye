@@ -8,7 +8,6 @@
 | Database | container `factory-manager-db`, `127.0.0.1:5432`, user `postgres` / dev password | container `brothereye-db` (`prod/docker-compose.yml`), `127.0.0.1:5433`, user `brothereye`, random password, hardened container |
 | `NODE_ENV` | development | `production` (`AUTH_SECRET` mandatory) |
 | HSTS | off | on |
-| New accounts | active immediately | wait for an admin's approval |
 | Reachable from | this computer | this computer; with `-Lan` the gateway (only) from the network |
 
 Both use the same secrets (`.secrets\brothereye.env`) and certificates (`certs\`), and both serve HTTPS only.
@@ -61,9 +60,15 @@ By default nothing listens on the network. To let operators use the dashboard fr
    Certificate* → *Current User* → *Trusted Root Certification Authorities*, or run `ops\trust-ca.ps1` there with
    the file next to it. Because of the CA's name constraints, clients that trust it only accept it for this server.
 
-5. Operators open `https://192.168.1.20` (or the name), register, and wait: an admin activates them on **Users**
-   and gives them the operator role if they should edit. Close registration afterwards with
-   `ALLOW_REGISTRATION=false` (set it in the shell before `start-prod.ps1`).
+5. The administrator opens `https://192.168.1.20` (or the name) and chooses *Register organization*. Everyone else
+   is invited from **Members**: they get a single-use link and choose their own password. Once your organization
+   exists, close registration with `ALLOW_REGISTRATION=false` (set it in the shell before `start-prod.ps1`), so
+   nobody else can create an organization on this server.
+
+   To email invitations, set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` and `SMTP_FROM` (and `APP_URL`,
+   the address colleagues use, for example `https://192.168.1.20`) in `.secrets\brothereye.env`. The mail server
+   must offer STARTTLS (or implicit TLS with `SMTP_SECURE=true`). Without SMTP the admin is shown each link once and
+   passes it on.
 
 ## What to back up
 

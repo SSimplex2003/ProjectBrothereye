@@ -2,9 +2,9 @@
 
 import { useState, useMemo, useRef, useEffect } from "react"
 import useSWR from "swr"
-import { 
-  Calendar, RefreshCw, AlertTriangle, ChevronLeft, ChevronRight, 
-  User, Upload, FileSpreadsheet, Check, X, UserCheck, UserX, 
+import {
+  Calendar, RefreshCw, AlertTriangle, ChevronLeft, ChevronRight,
+  User, Upload, FileSpreadsheet, Check, X, UserCheck, UserX,
   Coffee, Clock, Bell, Zap, Eye, LayoutGrid, Users, Timer,
   AlertCircle, TrendingUp
 } from "lucide-react"
@@ -18,10 +18,10 @@ import { Badge } from "@/components/ui/badge"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Progress } from "@/components/ui/progress"
-import { 
-  fetchStations, 
-  fetchShifts, 
-  fetchPlanning, 
+import {
+  fetchStations,
+  fetchShifts,
+  fetchPlanning,
   fetchWorkers,
   fetchCurrentWorkers,
   fetchAlerts,
@@ -31,8 +31,8 @@ import {
   previewPlanningCsv,
   createAlert,
   recomputeAlerts,
-  type Station, 
-  type Shift, 
+  type Station,
+  type Shift,
   type StationPlan,
   type PlanningImportRow,
   type WorkerCurrentState,
@@ -40,6 +40,7 @@ import {
 } from "@/lib/api"
 import { isStale } from "@/lib/utils"
 import { useAuth } from "@/components/auth-provider"
+import { canEdit } from "@/lib/auth-client"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 
 type ViewMode = "assignment" | "compliance"
@@ -63,7 +64,8 @@ export default function PlanningPage() {
   const [importFile, setImportFile] = useState<File | null>(null)
   const [importWarnings, setImportWarnings] = useState<string[]>([])
   const { user } = useAuth()
-  const canImport = user?.role === "admin" || user?.role === "operator"
+  // Viewers read; only the organization's administrator changes anything.
+  const editable = canEdit(user)
   const [isImporting, setIsImporting] = useState(false)
   const [importSuccess, setImportSuccess] = useState<string | null>(null)
   const [viewMode, setViewMode] = useState<ViewMode>("assignment")
@@ -83,7 +85,7 @@ export default function PlanningPage() {
   const { data: workers } = useSWR("workers-list", fetchWorkers)
   const { data: currentWorkers, mutate: mutateWorkers } = useSWR("workers-current", fetchCurrentWorkers, { refreshInterval: 5000 })
   const { data: planning, mutate: mutatePlanning, isLoading } = useSWR(
-    `planning-${selectedDate}`, 
+    `planning-${selectedDate}`,
     () => fetchPlanning(selectedDate)
   )
   const { data: todayAlerts, mutate: mutateAlerts } = useSWR(
@@ -91,7 +93,7 @@ export default function PlanningPage() {
     () => fetchAlerts(selectedDate, "Open"),
     { refreshInterval: 30000 }
   )
-  
+
   // Create a lookup for worker presence status
   const workerPresenceMap = useMemo(() => {
     const map: Record<string, { status: string; isActive: boolean; lastActivity: string; stationId?: number }> = {}
@@ -105,16 +107,16 @@ export default function PlanningPage() {
     })
     return map
   }, [currentWorkers])
-  
+
   // Check if today is the selected date (presence only matters for today)
   const isToday = selectedDate === new Date().toISOString().split("T")[0]
-  
+
   // Get current shift based on time
   const currentShiftId = useMemo(() => {
     if (!isToday || !shifts) return null
     const now = new Date()
     const currentTime = now.toTimeString().slice(0, 5) // HH:MM
-    
+
     for (const shift of shifts) {
       const start = shift.start_time.slice(0, 5)
       const end = shift.end_time.slice(0, 5)
@@ -130,20 +132,20 @@ export default function PlanningPage() {
     if (!currentShiftId || !shifts) return 0
     const currentShift = shifts.find(s => s.id === currentShiftId)
     if (!currentShift) return 0
-    
+
     const now = new Date()
     const [startH, startM] = currentShift.start_time.split(":").map(Number)
     const [endH, endM] = currentShift.end_time.split(":").map(Number)
-    
+
     const shiftStart = new Date(now)
     shiftStart.setHours(startH, startM, 0, 0)
-    
+
     const shiftEnd = new Date(now)
     shiftEnd.setHours(endH, endM, 0, 0)
-    
+
     const totalMinutes = (shiftEnd.getTime() - shiftStart.getTime()) / (1000 * 60)
     const elapsedMinutes = (now.getTime() - shiftStart.getTime()) / (1000 * 60)
-    
+
     return Math.min(100, Math.max(0, (elapsedMinutes / totalMinutes) * 100))
   }, [currentShiftId, shifts])
 
@@ -174,7 +176,7 @@ export default function PlanningPage() {
         assignmentsPerShift[p.shift_id][p.worker_name].push(p.station_name || `Station ${p.station_id}`)
       }
     })
-    
+
     const duplicates: Record<string, boolean> = {}
     Object.entries(assignmentsPerShift).forEach(([shiftId, workers]) => {
       Object.entries(workers).forEach(([workerName, stations]) => {
@@ -236,8 +238,8 @@ export default function PlanningPage() {
     const overtimeCount = Object.entries(workerPresenceMap).filter(([name, presence]) => {
       if (!presence.isActive) return false
       // Check if worker was assigned to an earlier shift
-      const workerPlans = planning.filter(p => 
-        p.worker_name === name && 
+      const workerPlans = planning.filter(p =>
+        p.worker_name === name &&
         p.shift_id !== currentShiftId
       )
       return workerPlans.length > 0
@@ -257,7 +259,7 @@ export default function PlanningPage() {
   // Alerts for the current view
   const relevantAlerts = useMemo(() => {
     if (!todayAlerts) return []
-    return todayAlerts.filter(a => 
+    return todayAlerts.filter(a =>
       a.alert_type === "OperatorNotPresent" ||
       a.alert_type === "MissingOperator" ||
       a.alert_type === "OperatorIdle" ||
@@ -269,7 +271,7 @@ export default function PlanningPage() {
     const cellKey = `${stationId}-${shiftId}`
     setSavingCell(cellKey)
     setError(null)
-    
+
     try {
       await createOrUpdatePlanning({
         plan_date: selectedDate,
@@ -304,7 +306,7 @@ export default function PlanningPage() {
 
   const handleCreateAlert = async (alertType: string, severity: "Info" | "Warning" | "Error", message: string) => {
     if (!alertTarget) return
-    
+
     try {
       await createAlert({
         plan_date: selectedDate,
@@ -394,11 +396,11 @@ export default function PlanningPage() {
 
   const importSummary = useMemo(() => {
     if (importPreview.length === 0) return null
-    
+
     const dates = new Set(importPreview.map(r => r.date))
     const operators = new Set(importPreview.map(r => r.operator_name || "—"))
     const stationsSet = new Set(importPreview.map(r => r.station_name))
-    
+
     return {
       totalEntries: importPreview.length,
       dateRange: {
@@ -417,21 +419,21 @@ export default function PlanningPage() {
     if (!plan?.worker_name || !isToday || shiftId !== currentShiftId) {
       return null
     }
-    
+
     const presence = workerPresenceMap[plan.worker_name]
     if (!presence) {
       return { status: "not_detected", color: "text-destructive", icon: UserX, tooltip: "Operator not detected" }
     }
-    
+
     if (!presence.isActive) {
-      return { 
-        status: "stale", 
-        color: "text-destructive", 
-        icon: UserX, 
-        tooltip: `Not detected - Last seen ${presence.lastActivity ? new Date(presence.lastActivity).toLocaleTimeString() : "never"}` 
+      return {
+        status: "stale",
+        color: "text-destructive",
+        icon: UserX,
+        tooltip: `Not detected - Last seen ${presence.lastActivity ? new Date(presence.lastActivity).toLocaleTimeString() : "never"}`
       }
     }
-    
+
     const activity = presence.status.toLowerCase()
     if (activity === "working" || activity === "active") {
       return { status: "working", color: "text-status-working", icon: UserCheck, tooltip: `Working - Active` }
@@ -440,7 +442,7 @@ export default function PlanningPage() {
     } else if (activity === "idle" || activity === "waiting") {
       return { status: "idle", color: "text-status-idle", icon: Clock, tooltip: `Idle - No activity` }
     }
-    
+
     return { status: "active", color: "text-status-working", icon: UserCheck, tooltip: presence.status }
   }
 
@@ -449,7 +451,7 @@ export default function PlanningPage() {
   return (
     <div className="min-h-screen bg-background">
       <PageHeader title="Shift Planning" description="Assign operators to stations and monitor compliance">
-        {canImport && (
+        {editable && (
           <>
         <input
           ref={fileInputRef}
@@ -458,10 +460,10 @@ export default function PlanningPage() {
           onChange={handleFileSelect}
           className="hidden"
         />
-        <Button 
-          variant="outline" 
-          size="sm" 
-          onClick={() => fileInputRef.current?.click()} 
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => fileInputRef.current?.click()}
           className="gap-2 bg-transparent"
         >
           <Upload className="h-4 w-4" />
@@ -469,16 +471,18 @@ export default function PlanningPage() {
         </Button>
           </>
         )}
-        <Button 
-          variant="outline" 
-          size="sm" 
-          onClick={handleRecompute} 
+        {editable && (
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={handleRecompute}
           disabled={isRecomputing}
           className="gap-2 bg-transparent"
         >
           {isRecomputing ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Zap className="h-4 w-4" />}
           Check Alerts
         </Button>
+        )}
         <Button variant="outline" size="sm" onClick={() => mutatePlanning()} className="gap-2 bg-transparent">
           <RefreshCw className="h-4 w-4" />
           Refresh
@@ -654,8 +658,8 @@ export default function PlanningPage() {
                     <TableRow className="border-border hover:bg-transparent">
                       <TableHead className="text-muted-foreground min-w-[200px]">Station</TableHead>
                       {shifts?.map((shift) => (
-                        <TableHead 
-                          key={shift.id} 
+                        <TableHead
+                          key={shift.id}
                           className={`text-muted-foreground text-center min-w-[220px] ${shift.id === currentShiftId ? "bg-primary/10" : ""}`}
                         >
                           <div className={shift.id === currentShiftId ? "text-primary font-semibold" : ""}>
@@ -683,26 +687,26 @@ export default function PlanningPage() {
                           const isSaving = savingCell === cellKey
                           const presenceStatus = getPresenceStatus(plan, shift.id)
                           const isCurrentShift = shift.id === currentShiftId
-                          
+
                           // Check if there's an alert for this cell
-                          const cellAlert = relevantAlerts.find(a => 
-                            a.station_id === station.id && 
+                          const cellAlert = relevantAlerts.find(a =>
+                            a.station_id === station.id &&
                             a.shift_id === shift.id
                           )
-                          
+
                           return (
-                            <TableCell 
-                              key={shift.id} 
+                            <TableCell
+                              key={shift.id}
                               className={`text-center ${isCurrentShift ? "bg-primary/5" : ""}`}
                             >
                               <div className="relative">
                                 {viewMode === "compliance" && isToday && isCurrentShift ? (
                                   // Compliance View - Shows status prominently
-                                  <div 
+                                  <div
                                     className={`
                                       p-3 rounded-lg border-2 transition-colors
-                                      ${!plan?.worker_name 
-                                        ? "border-muted bg-muted/20" 
+                                      ${!plan?.worker_name
+                                        ? "border-muted bg-muted/20"
                                         : presenceStatus?.status === "working" || presenceStatus?.status === "active"
                                           ? "border-status-working/50 bg-status-working/10"
                                           : presenceStatus?.status === "break"
@@ -734,9 +738,9 @@ export default function PlanningPage() {
                                             {cellAlert.alert_type}
                                           </Badge>
                                         )}
-                                        {(presenceStatus?.status === "not_detected" || presenceStatus?.status === "stale") && !cellAlert && (
-                                          <Button 
-                                            size="sm" 
+                                        {editable && (presenceStatus?.status === "not_detected" || presenceStatus?.status === "stale") && !cellAlert && (
+                                          <Button
+                                            size="sm"
                                             variant="destructive"
                                             className="h-6 text-xs"
                                             onClick={() => openAlertDialog(station.id, station.name, shift.id, shift.shift_name, plan.worker_name)}
@@ -750,8 +754,9 @@ export default function PlanningPage() {
                                       <div className="flex flex-col items-center gap-2 text-muted-foreground">
                                         <User className="h-6 w-6" />
                                         <span className="text-sm">Unassigned</span>
-                                        <Button 
-                                          size="sm" 
+                                        {editable && (
+                                        <Button
+                                          size="sm"
                                           variant="outline"
                                           className="h-6 text-xs"
                                           onClick={() => openAlertDialog(station.id, station.name, shift.id, shift.shift_name, null)}
@@ -759,6 +764,7 @@ export default function PlanningPage() {
                                           <Bell className="h-3 w-3 mr-1" />
                                           Flag Issue
                                         </Button>
+                                        )}
                                       </div>
                                     )}
                                   </div>
@@ -768,12 +774,12 @@ export default function PlanningPage() {
                                     <Select
                                       value={plan?.worker_name || ""}
                                       onValueChange={(value) => handleAssignment(station.id, shift.id, value === "unassigned" ? null : value)}
-                                      disabled={isSaving}
+                                      disabled={isSaving || !editable}
                                     >
-                                      <SelectTrigger 
+                                      <SelectTrigger
                                         className={`
-                                          w-full 
-                                          ${isDuplicate ? "border-status-break" : ""} 
+                                          w-full
+                                          ${isDuplicate ? "border-status-break" : ""}
                                           ${isToday && isCurrentShift && presenceStatus && (presenceStatus.status === "not_detected" || presenceStatus.status === "stale") ? "border-destructive" : ""}
                                         `}
                                       >
@@ -890,7 +896,7 @@ export default function PlanningPage() {
             <CardContent>
               <div className="space-y-3">
                 {relevantAlerts.slice(0, 5).map(alert => (
-                  <div 
+                  <div
                     key={alert.id}
                     className="flex items-center justify-between p-3 rounded-lg border border-border bg-muted/30"
                   >
@@ -907,7 +913,7 @@ export default function PlanningPage() {
                         </p>
                       </div>
                     </div>
-                    <Badge 
+                    <Badge
                       className={
                         alert.severity === "Error" ? "bg-destructive/20 text-destructive" :
                         alert.severity === "Warning" ? "bg-status-break/20 text-status-break" :
@@ -1058,8 +1064,8 @@ export default function PlanningPage() {
               )}
 
               <DialogFooter>
-                <Button 
-                  variant="outline" 
+                <Button
+                  variant="outline"
                   onClick={() => {
                     setIsImportDialogOpen(false)
                     setImportPreview([])
@@ -1070,8 +1076,8 @@ export default function PlanningPage() {
                   <X className="h-4 w-4 mr-2" />
                   Cancel
                 </Button>
-                <Button 
-                  onClick={handleImport} 
+                <Button
+                  onClick={handleImport}
                   disabled={isImporting || importPreview.length === 0}
                 >
                   {isImporting ? (
@@ -1105,14 +1111,14 @@ export default function PlanningPage() {
               {alertTarget?.workerName && ` (${alertTarget.workerName})`}
             </DialogDescription>
           </DialogHeader>
-          
+
           <div className="grid gap-4 py-4">
-            <Button 
-              variant="outline" 
+            <Button
+              variant="outline"
               className="justify-start gap-3 h-auto py-3"
               onClick={() => handleCreateAlert(
-                "OperatorNotPresent", 
-                "Error", 
+                "OperatorNotPresent",
+                "Error",
                 `Operator ${alertTarget?.workerName || "unknown"} not detected at ${alertTarget?.stationName}`
               )}
             >
@@ -1122,13 +1128,13 @@ export default function PlanningPage() {
                 <p className="text-xs text-muted-foreground">Assigned operator not detected at station</p>
               </div>
             </Button>
-            
-            <Button 
-              variant="outline" 
+
+            <Button
+              variant="outline"
               className="justify-start gap-3 h-auto py-3"
               onClick={() => handleCreateAlert(
-                "OperatorIdle", 
-                "Warning", 
+                "OperatorIdle",
+                "Warning",
                 `Operator ${alertTarget?.workerName || "unknown"} idle at ${alertTarget?.stationName}`
               )}
             >
@@ -1138,13 +1144,13 @@ export default function PlanningPage() {
                 <p className="text-xs text-muted-foreground">Operator present but not working</p>
               </div>
             </Button>
-            
-            <Button 
-              variant="outline" 
+
+            <Button
+              variant="outline"
               className="justify-start gap-3 h-auto py-3"
               onClick={() => handleCreateAlert(
-                "MissingOperator", 
-                "Warning", 
+                "MissingOperator",
+                "Warning",
                 `No operator assigned to ${alertTarget?.stationName} for ${alertTarget?.shiftName}`
               )}
             >
@@ -1154,13 +1160,13 @@ export default function PlanningPage() {
                 <p className="text-xs text-muted-foreground">Station needs an operator assigned</p>
               </div>
             </Button>
-            
-            <Button 
-              variant="outline" 
+
+            <Button
+              variant="outline"
               className="justify-start gap-3 h-auto py-3"
               onClick={() => handleCreateAlert(
-                "OvertimeAlert", 
-                "Info", 
+                "OvertimeAlert",
+                "Info",
                 `Operator ${alertTarget?.workerName || "unknown"} working overtime at ${alertTarget?.stationName}`
               )}
             >

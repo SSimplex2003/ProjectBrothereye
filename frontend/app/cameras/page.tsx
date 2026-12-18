@@ -1,6 +1,7 @@
 "use client"
 
-import { apiFetch } from "@/lib/auth-client"
+import { apiFetch, canEdit } from "@/lib/auth-client"
+import { useAuth } from "@/components/auth-provider"
 import { useState } from "react"
 import { useRouter } from "next/navigation"
 import useSWR from "swr"
@@ -45,6 +46,9 @@ async function deleteCamera(id: string): Promise<void> {
 
 export default function CamerasPage() {
   const router = useRouter()
+  const { user } = useAuth()
+  // Viewers read; only the organization's administrator changes anything.
+  const editable = canEdit(user)
   const { data: cameras, error, isLoading, mutate } = useSWR(
     "stream-cameras",
     fetchStreamCameras,
@@ -73,24 +77,26 @@ export default function CamerasPage() {
 
   return (
     <div className="min-h-screen bg-background">
-      <PageHeader 
-        title="AI Camera Streams" 
+      <PageHeader
+        title="AI Camera Streams"
         description="Live AI-annotated camera feeds from the streaming server"
       >
         <ConnectionStatus className="hidden sm:flex" />
-        <Button 
-          variant="outline" 
-          size="sm" 
-          onClick={() => mutate()} 
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => mutate()}
           className="gap-2 bg-transparent"
         >
           <RefreshCw className="h-4 w-4" />
           <span className="hidden sm:inline">Refresh</span>
         </Button>
-        <Button size="sm" className="gap-2" onClick={() => setIsDrawerOpen(true)}>
-          <Plus className="h-4 w-4" />
-          <span className="hidden sm:inline">Add Camera</span>
-        </Button>
+        {editable && (
+          <Button size="sm" className="gap-2" onClick={() => setIsDrawerOpen(true)}>
+            <Plus className="h-4 w-4" />
+            <span className="hidden sm:inline">Add Camera</span>
+          </Button>
+        )}
       </PageHeader>
 
       <div className="p-4 sm:p-6 lg:p-8">
@@ -121,7 +127,7 @@ export default function CamerasPage() {
           <CameraGrid
             cameras={cameras}
             onCameraClick={handleCameraClick}
-            onCameraDelete={handleDeleteCamera}
+            onCameraDelete={editable ? handleDeleteCamera : undefined}
             emptyMessage="No cameras added"
           />
         )}

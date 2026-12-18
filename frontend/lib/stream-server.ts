@@ -13,8 +13,8 @@ import { apiFetch } from "@/lib/auth-client"
 export interface StreamCamera {
   id: string
   label: string
-  /** The camera's source URL. Only ever returned to the camera's owner. */
-  source: string | number
+  /** The camera's source URL (may carry credentials). Only the organization's administrator receives it. */
+  source?: string | number
   location?: string | null
   connected: boolean
   fps: number

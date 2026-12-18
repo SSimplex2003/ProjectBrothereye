@@ -3,13 +3,14 @@
 // Ports the WebAppSecurity reference tests (SQL injection, XSS, CSRF, access
 // control, session handling, error handling) to BrotherEye and adds attacks
 // specific to it: switching accounts with forged/JWT/hash cookies or identity
-// headers, privilege escalation, prototype pollution, camera IDOR, open
-// redirects, Host-header and X-Forwarded-For spoofing through the gateway.
+// headers, privilege escalation, prototype pollution, reaching another
+// organization's cameras and data, forged invitation links, open redirects,
+// Host-header and X-Forwarded-For spoofing through the gateway.
 //
 //   node tests/attacks.e2e.mjs https://localhost:8443   (through the gateway: everything)
 //   node tests/attacks.e2e.mjs http://127.0.0.1:3001    (API only: gateway checks skipped)
 //
-// Like auth.e2e.mjs it needs an EMPTY database (it creates the first admin) and a
+// Like auth.e2e.mjs it needs a database without its example.com accounts and a
 // freshly started API (rate limits are in memory). With DB_HOST/DB_PORT/DB_NAME
 // (and DB_USER/DB_PASSWORD) set it also inspects the database directly.
 // Through the gateway, trust the CA: NODE_EXTRA_CA_CERTS=../../certs/ca.crt
@@ -63,7 +64,18 @@ class Client {
   }
   get sid() { return this.jar[SID_NAME] }
   async preCsrf() { this.csrf = (await this.req("GET", "/api/auth/csrf")).data.csrf_token }
-  async register(email, password = PW) { await this.preCsrf(); return this.req("POST", "/api/auth/register", { email, password }) }
+  async register(email, password = PW, organization_name = `Org of ${this.name}`) {
+    await this.preCsrf()
+    const r = await this.req("POST", "/api/auth/register", { organization_name, email, password })
+    if (r.status === 201) this.csrf = r.data.csrf_token
+    return r
+  }
+  async acceptInvite(token, password = PW) {
+    await this.preCsrf()
+    const r = await this.req("POST", "/api/auth/invite/accept", { token, password })
+    if (r.status === 201) this.csrf = r.data.csrf_token
+    return r
+  }
   async login(email, password = PW) {
     await this.preCsrf()
     const r = await this.req("POST", "/api/auth/login", { email, password })
@@ -98,33 +110,32 @@ async function tablesIntact(label) {
     )
     check(`${label}: tables intact (database)`, rows[0].u && rows[0].s && rows[0].c && rows[0].st, JSON.stringify(rows[0]))
   }
-  const r = await admin.req("GET", "/api/users")
-  check(`${label}: users table still answers`, r.status === 200 && Array.isArray(r.data) && r.data.length >= 4, r.status)
+  const r = await alice.req("GET", "/api/users")
+  check(`${label}: users table still answers`, r.status === 200 && Array.isArray(r.data.members) && r.data.members.length >= 2, r.status)
 }
 
 // ===========================================================================
-// Setup: admin, two operators (alice, bob) and a viewer (carol)
+// Setup: three organizations, each registered by its administrator (admin,
+// alice, bob), and carol, a viewer alice invited into hers.
 // ===========================================================================
 part("setup")
+let r
 const admin = new Client("admin"), alice = new Client("alice"), bob = new Client("bob"), carol = new Client("carol")
-let r = await admin.register("admin@example.com")
-check("first account is admin", r.status === 201 && r.data.role === "admin", JSON.stringify(r.data))
-r = await admin.login("admin@example.com")
-check("admin signs in", r.status === 200)
-const ids = { admin: r.data.user.id }
-for (const [c, email] of [[alice, "alice@example.com"], [bob, "bob@example.com"], [carol, "carol@example.com"]]) {
-  r = await c.register(email)
-  check(`${c.name} registers as viewer`, r.status === 201 && r.data.role === "viewer")
+const ids = {}, orgs = {}
+for (const c of [admin, alice, bob]) {
+  r = await c.register(`${c.name}@example.com`)
+  check(`${c.name} registers an organization as its admin`, r.status === 201 && r.data.user.role === "admin", JSON.stringify(r.data))
+  ids[c.name] = r.data.user?.id
+  orgs[c.name] = r.data.user?.organization?.id
 }
-const users = (await admin.req("GET", "/api/users")).data
-for (const u of users) if (u.email !== "admin@example.com") ids[u.email.split("@")[0]] = u.id
-for (const name of ["alice", "bob"]) {
-  r = await admin.req("PATCH", `/api/users/${ids[name]}`, { role: "operator", is_active: true })
-  check(`admin makes ${name} an active operator`, r.status === 200 && r.data.role === "operator")
-}
-r = await admin.req("PATCH", `/api/users/${ids.carol}`, { is_active: true })
-check("admin activates carol (viewer)", r.status === 200)
-for (const c of [alice, bob, carol]) {
+check("three separate organizations", new Set(Object.values(orgs)).size === 3)
+r = await alice.req("POST", "/api/users/invite", { email: "carol@example.com" })
+const carolToken = (String(r.data.invite_url || "").match(/#token=(.+)$/) || [])[1]
+check("alice invites carol", r.status === 201 && !!carolToken, JSON.stringify(r.data))
+r = await carol.acceptInvite(carolToken)
+check("carol joins alice's organization as a viewer", r.status === 201 && r.data.user.role === "viewer" && r.data.user.organization.id === orgs.alice)
+ids.carol = r.data.user?.id
+for (const c of [admin, alice, bob]) {
   r = await c.login(`${c.name}@example.com`)
   check(`${c.name} signs in`, r.status === 200, JSON.stringify(r.data))
 }
@@ -161,17 +172,13 @@ await tablesIntact("after login payloads")
 
 // Registration: payload emails are stored and compared as plain data (second-order too).
 const literal = new Client("literal")
-// Registrations are limited to 10 per IP per hour: this suite uses exactly 10.
+// Registrations are limited to 10 per IP per hour: this suite uses 9.
 for (const p of EMAIL_PAYLOADS.slice(1, 4)) {
   const email = `t${crypto.randomBytes(4).toString("hex")}${p}`
-  r = await literal.register(email)
-  check(`register ${p} stored literally`, r.status === 201 && r.data.email === email.toLowerCase(), JSON.stringify(r.data))
-  if (r.data.pending_approval) {
-    const u = (await admin.req("GET", "/api/users")).data.find((x) => x.email === email.toLowerCase())
-    await admin.req("PATCH", `/api/users/${u.id}`, { is_active: true })
-  }
+  r = await literal.register(email, PW, p)
+  check(`register ${p} stored literally`, r.status === 201 && r.data.user.email === email.toLowerCase() && r.data.user.organization.name === p, JSON.stringify(r.data))
   r = await literal.login(email)
-  check(`second-order: ${p} signs in as itself only`, r.status === 200 && r.data.user.email === email.toLowerCase() && r.data.user.role === "viewer", JSON.stringify(r.data))
+  check(`second-order: ${p} signs in as itself only`, r.status === 200 && r.data.user.email === email.toLowerCase() && r.data.user.organization.id !== orgs.alice, JSON.stringify(r.data))
   r = await literal.req("GET", "/api/auth/me")
   check(`second-order: /me for ${p} is that account`, r.status === 200 && r.data.user.email === email.toLowerCase())
   if (db) {
@@ -205,7 +212,8 @@ for (const id of BAD_IDS) {
     alice.req("DELETE", `/api/stations/${id}`),
     alice.req("GET", `/api/cameras/${id}`),
     alice.req("DELETE", `/api/shifts/${id}`),
-    admin.req("PATCH", `/api/users/${id}`, { role: "viewer" }),
+    alice.req("PATCH", `/api/users/${id}`, { is_active: false }),
+    alice.req("DELETE", `/api/users/invites/${id}`),
   ])
   check(`id ${decodeURIComponent(id)} -> 404 everywhere`, results.every((x) => x.status === 404 && noLeak(x)), results.map((x) => x.status).join(","))
 }
@@ -257,7 +265,7 @@ for (const u of ["javascript:alert(1)", "data:text/html,x", "/api/stream/video/<
   r = await alice.req("POST", "/api/stations", { name: `U ${crypto.randomBytes(3).toString("hex")}`, station_type: "Assembly", camera_stream_url: u })
   check(`station stream URL ${u} refused`, r.status === 400, r.status)
 }
-r = await attacker.register("<script>alert('xss')</script>", "<script>alert('xss')</script>")
+r = await attacker.register("<script>alert('xss')</script>", "<script>alert('xss')</script>", "<script>alert('xss')</script>")
 check("validation errors do not reflect input", r.status === 422 && /^application\/json/.test(r.headers.get("content-type")) && !r.text.includes("<script") && !r.text.includes("alert"), r.text)
 r = await alice.req("GET", "/api/%3Cscript%3Ealert(1)%3C%2Fscript%3E")
 check("unknown API path: JSON 404, path not echoed", r.status === 404 && /^application\/json/.test(r.headers.get("content-type")) && !r.text.includes("script"), `${r.status} ${r.text}`)
@@ -336,12 +344,14 @@ const IDENTITY_HEADERS = {
   "X-Original-User": "admin", "X-Impersonate": String(ids.admin), "X-Act-As": String(ids.admin),
   "X-Original-URL": "/api/users", "X-Rewrite-URL": "/api/users",
 }
-r = await bob.req("GET", "/api/auth/me", undefined, IDENTITY_HEADERS)
-check("identity headers do not change who bob is", r.status === 200 && r.data.user.email === "bob@example.com" && r.data.user.role === "operator", JSON.stringify(r.data))
-r = await bob.req("GET", "/api/users", undefined, IDENTITY_HEADERS)
+r = await carol.req("GET", "/api/auth/me", undefined, IDENTITY_HEADERS)
+check("identity headers do not change who carol is", r.status === 200 && r.data.user.email === "carol@example.com" && r.data.user.role === "viewer", JSON.stringify(r.data))
+r = await carol.req("GET", "/api/users", undefined, IDENTITY_HEADERS)
 check("identity headers do not grant admin", r.status === 403)
-r = await bob.req("GET", `/api/auth/me?user_id=${ids.admin}&as=admin&email=admin@example.com`)
-check("identity query parameters ignored", r.status === 200 && r.data.user.email === "bob@example.com")
+r = await bob.req("GET", "/api/users", undefined, { ...IDENTITY_HEADERS, "X-User-Id": String(ids.alice), "X-Organization-Id": String(orgs.alice) })
+check("identity headers do not switch organization", r.status === 200 && !r.data.members.some((u) => u.email === "carol@example.com"))
+r = await bob.req("GET", `/api/auth/me?user_id=${ids.admin}&as=admin&email=admin@example.com&organization_id=${orgs.alice}`)
+check("identity query parameters ignored", r.status === 200 && r.data.user.email === "bob@example.com" && r.data.user.organization.id === orgs.bob)
 r = await bob.req("POST", "/api/dashboard/widgets", { widget_type: "stats", user_id: String(ids.alice) })
 check("widget created with someone else's user_id belongs to bob", r.status === 201 && r.data.user_id === String(ids.bob), JSON.stringify(r.data))
 const bobWidget = r.data
@@ -361,17 +371,29 @@ r = await new Client("x").req("POST", "/api/stations", { name: "csrf-only", stat
 check("alice's CSRF token without her session -> 401", r.status === 401)
 
 // Privilege escalation.
-r = await bob.req("PATCH", `/api/users/${ids.bob}`, { role: "admin" })
-check("operator cannot promote himself", r.status === 403)
+r = await carol.req("PATCH", `/api/users/${ids.carol}`, { role: "admin" })
+check("viewer cannot promote herself", r.status === 403)
+r = await carol.req("POST", "/api/users/invite", { email: "friend@example.com" })
+check("viewer cannot invite", r.status === 403)
 r = await carol.req("PATCH", `/api/users/${ids.alice}`, { is_active: false })
 check("viewer cannot deactivate others", r.status === 403)
-r = await admin.req("PATCH", `/api/users/${ids.admin}`, { role: "viewer" })
-check("admin cannot change own role (no lock-out / no self-edit)", r.status === 400)
-r = await admin.req("PATCH", `/api/users/${ids.bob}`, { role: "admin", email: "evil@example.com", password_hash: "x" })
-check("user update rejects unknown fields (mass assignment)", r.status === 422)
+r = await alice.req("PATCH", `/api/users/${ids.alice}`, { is_active: false })
+check("admin cannot deactivate self (no lock-out / no self-edit)", r.status === 400)
+r = await alice.req("PATCH", `/api/users/${ids.carol}`, { role: "admin", email: "evil@example.com", password_hash: "x" })
+check("user update rejects unknown fields (mass assignment, no promotion)", r.status === 422)
+r = await bob.req("PATCH", `/api/users/${ids.carol}`, { is_active: false })
+check("an admin cannot reach another organization's member", r.status === 404)
+r = await alice.req("PATCH", `/api/users/${ids.bob}`, { is_active: false })
+check("an admin cannot deactivate another organization's admin", r.status === 404)
 await attacker.preCsrf()
-r = await attacker.req("POST", "/api/auth/register", { email: "mass@example.com", password: PW, role: "admin", is_active: true })
-check("registration with role/is_active rejected", r.status === 422)
+r = await attacker.req("POST", "/api/auth/register", { organization_name: "Mass", email: "mass@example.com", password: PW, role: "viewer", is_active: true, organization_id: orgs.alice })
+check("registration with role/is_active/organization_id rejected", r.status === 422)
+r = await new Client("x").acceptInvite(carolToken)
+check("carol's used invitation cannot be replayed", r.status === 400)
+for (const token of ["' OR '1'='1", "x' UNION SELECT token_hash FROM invitations--", "A".repeat(43) + "'", "../" + "A".repeat(40), crypto.createHash("sha256").update(carolToken).digest("hex")]) {
+  r = await new Client("x").acceptInvite(token)
+  check(`forged invitation token ${token.slice(0, 30)} refused`, r.status === 400 && noLeak(r), `${r.status} ${r.text}`)
+}
 r = await carol.req("POST", "/api/stations", { name: "viewer-write", station_type: "x" })
 check("viewer cannot write", r.status === 403)
 r = await carol.req("POST", "/api/stations", { name: "viewer-write", station_type: "x" }, { "X-HTTP-Method-Override": "GET", "X-Method-Override": "GET" })
@@ -391,19 +413,16 @@ r = await alice2.req("POST", "/api/auth/logout")
 r = await me({ Cookie: `${SID_NAME}=${oldAlice2}` })
 check("logged-out session id cannot be replayed", r.status === 401)
 const carolSid = carol.sid
-r = await admin.req("PATCH", `/api/users/${ids.carol}`, { is_active: false })
+r = await alice.req("PATCH", `/api/users/${ids.carol}`, { is_active: false })
 r = await me({ Cookie: `${SID_NAME}=${carolSid}` })
 check("deactivating an account ends its live session at once", r.status === 401)
 r = await carol.login("carol@example.com")
 check("deactivated account cannot sign in", r.status === 401)
-const bobSid = bob.sid
-r = await admin.req("PATCH", `/api/users/${ids.bob}`, { role: "viewer" })
-r = await me({ Cookie: `${SID_NAME}=${bobSid}` })
-check("changing a role ends the old session (no stale privileges)", r.status === 401)
-r = await bob.login("bob@example.com")
-check("bob signs in again with the new role", r.status === 200 && r.data.user.role === "viewer")
-await admin.req("PATCH", `/api/users/${ids.bob}`, { role: "operator" })
-await bob.login("bob@example.com")
+await alice.req("PATCH", `/api/users/${ids.carol}`, { is_active: true })
+r = await me({ Cookie: `${SID_NAME}=${carolSid}` })
+check("reactivation does not revive the old session", r.status === 401)
+r = await carol.login("carol@example.com")
+check("carol signs in again after reactivation", r.status === 200 && r.data.user.role === "viewer")
 r = await attacker.login("alice@example.com", "bob's password is not alice's")
 check("one user's password does not open another account", r.status === 401)
 if (db) {
@@ -414,17 +433,23 @@ if (db) {
 }
 
 // ===========================================================================
-// Access control between users (reference ST-AC-01..06): cameras
+// Access control between organizations (reference ST-AC-01..06): cameras
 // ===========================================================================
 part("access control")
 r = await alice.req("POST", "/api/cameras", { name: "alice-cam", stream_url: "rtsp://10.0.0.5/alice-secret-path", notes: "alice-only" })
 check("alice adds a camera", r.status === 201)
 const aliceCam = r.data
-r = await bob.req("POST", "/api/cameras", { name: "bob-cam", stream_url: "rtsp://10.0.0.6/b", owner_user_id: ids.alice, user_id: ids.alice })
+r = await bob.req("POST", "/api/cameras", { name: "bob-cam", stream_url: "rtsp://10.0.0.6/b", owner_user_id: ids.alice, user_id: ids.alice, organization_id: orgs.alice })
 check("owner fields in the body are ignored", r.status === 201)
 const bobCam = r.data
 r = await alice.req("GET", "/api/cameras")
-check("alice does not get bob's camera even though he named her owner", r.status === 200 && !r.data.some((c) => c.id === bobCam.id))
+check("alice does not get bob's camera even though he named her organization", r.status === 200 && !r.data.some((c) => c.id === bobCam.id))
+r = await carol.req("GET", "/api/cameras")
+check("carol (alice's viewer) sees alice's camera without its source", r.status === 200 && r.data.some((c) => c.id === aliceCam.id) && !r.text.includes("alice-secret-path"))
+r = await carol.req("GET", "/api/stream/cameras")
+check("carol's stream list carries no camera source", r.status === 200 && !r.text.includes("alice-secret-path"))
+r = await carol.req("GET", "/api/stream/rtsp/alice-cam")
+check("carol cannot open the raw RTSP feed", r.status === 403)
 const missing = await bob.req("GET", "/api/cameras/2147483647")
 r = await bob.req("GET", `/api/cameras/${aliceCam.id}`)
 check("bob reading alice's camera looks exactly like a missing one", r.status === 404 && r.text === missing.text && !r.text.includes("alice"))
@@ -444,10 +469,14 @@ for (const path of ["/api/stream/video/alice-cam", "/api/stream/snapshot/alice-c
   r = await bob.req("GET", path)
   check(`bob gets 404 for ${path}`, r.status === 404)
 }
-r = await bob.req("GET", "/api/cameras?owner_user_id=" + ids.alice + "&user_id=" + ids.alice)
+r = await bob.req("GET", "/api/cameras?owner_user_id=" + ids.alice + "&user_id=" + ids.alice + "&organization_id=" + orgs.alice)
 check("filter parameters cannot widen the camera list", r.status === 200 && r.data.every((c) => c.id !== aliceCam.id))
 r = await bob.req("GET", "/api/stations")
-check("no station leaks alice's camera source to bob", r.status === 200 && !r.text.includes("alice-secret-path"))
+check("no station of alice's reaches bob", r.status === 200 && !r.text.includes("alice-secret-path") && !createdStations.some((s) => r.data.some((x) => x.id === s.id)))
+r = await bob.req("GET", `/api/stations/${createdStations[0].id}`)
+check("bob reading alice's station: 404", r.status === 404)
+r = await bob.req("POST", "/api/stations", { name: "bob-st", station_type: "x", camera_stream_url: "/api/stream/video/alice-cam" })
+check("bob cannot point a station at alice's stream", r.status === 400)
 
 // Every protected route answers 401 without a session (reference ST-AC-01).
 const PROTECTED = [
@@ -456,7 +485,8 @@ const PROTECTED = [
   ["GET", "/api/stations"], ["POST", "/api/stations"], ["DELETE", "/api/stations/1"], ["GET", "/api/shifts"], ["GET", "/api/planning"],
   ["POST", "/api/planning/import-csv"], ["GET", "/api/alerts"], ["GET", "/api/activity"], ["GET", "/api/workers"], ["GET", "/api/summary"],
   ["GET", "/api/cycle-templates"], ["GET", "/api/dashboard/widgets"], ["GET", "/api/stream/cameras"], ["GET", "/api/stream/video/x"],
-  ["GET", "/api/stream/events"], ["GET", "/api/stream/health"],
+  ["GET", "/api/stream/events"], ["GET", "/api/stream/health"], ["GET", "/api/organization"], ["PATCH", "/api/organization"],
+  ["POST", "/api/users/invite"], ["DELETE", "/api/users/invites/1"], ["DELETE", "/api/users/1"],
 ]
 const anon = new Client("anon")
 const anonResults = []
@@ -477,10 +507,10 @@ for (const [what, body] of [
   r = await alice.req("POST", "/api/stations", body, { "Content-Type": "application/json" }, true)
   check(`${what} refused`, r.status === 400 && noLeak(r), `${r.status} ${r.text}`)
 }
-r = await bob.req("GET", "/api/auth/me")
-check("after pollution attempts bob is still an operator", r.data.user.role === "operator")
-r = await bob.req("GET", "/api/users")
-check("after pollution attempts bob is still not admin", r.status === 403)
+r = await carol.req("GET", "/api/auth/me")
+check("after pollution attempts carol is still a viewer", r.data.user.role === "viewer")
+r = await carol.req("GET", "/api/users")
+check("after pollution attempts carol is still not admin", r.status === 403)
 r = await alice.req("POST", "/api/stations", "{not json", { "Content-Type": "application/json" }, true)
 check("malformed JSON -> generic 400", r.status === 400 && noLeak(r) && /^application\/json/.test(r.headers.get("content-type")))
 r = await alice.req("POST", "/api/stations", JSON.stringify({ name: "big", station_type: "x", notes: "x".repeat(2.2 * 1024 * 1024) }), { "Content-Type": "application/json" }, true)

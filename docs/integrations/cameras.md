@@ -1,6 +1,6 @@
 # Cameras
 
-BrotherEye has two ways of showing video. Adding or changing a camera needs the operator or admin role, and
+BrotherEye has two ways of showing video. Adding or changing a camera needs the organization's admin, and
 **a camera is only visible to the account that added it** - see [Camera ownership](../security/access-control.md#camera-ownership).
 
 | Path | Used by | Processing |

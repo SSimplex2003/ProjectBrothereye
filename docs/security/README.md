@@ -10,7 +10,7 @@ strict headers, JSON audit log, TOTP), translated to Express and Next.js.
 | Page | Covers |
 |---|---|
 | [Network and TLS](network-and-tls.md) | The HTTPS gateway, loopback-only services, certificates, firewall, what the LAN can see |
-| [Authentication](authentication.md) | Accounts, roles, registration and approval, login, password hashing, two-factor, recovery |
+| [Authentication](authentication.md) | Organizations, roles, registration, invitations, login, password hashing, two-factor, recovery |
 | [Sessions, cookies and CSRF](sessions-and-cookies.md) | Session lifetime, cookie flags, CSRF tokens, same-origin policy, the cookie policy |
 | [Access control and data](access-control.md) | Camera ownership, roles, the CSV-only upload, SQL injection, hidden assets |
 | [Rate limiting](rate-limiting.md) | Limits, keys, 429 responses |
@@ -21,7 +21,7 @@ strict headers, JSON audit log, TOTP), translated to Express and Next.js.
 | Surface | Listens on | Protection |
 |---|---|---|
 | HTTPS gateway | `127.0.0.1:8443` (prod `-Lan`: `0.0.0.0:443`) | TLS 1.3 only. Dotfiles, source and script paths → 404. Everything except `/`, `/login`, `/cookies` and the icon needs a session. |
-| Backend API | `127.0.0.1:3001` | Not reachable from the network. Every route except `GET /api/health` and sign-in needs a session; writes need the CSRF token, the operator/admin role, `Content-Type: application/json` (or `text/csv` on the import) and a same-origin `Origin`. |
+| Backend API | `127.0.0.1:3001` | Not reachable from the network. Every route except `GET /api/health` and sign-in needs a session; writes need the CSRF token, the admin role, `Content-Type: application/json` (or `text/csv` on the import) and a same-origin `Origin`. |
 | AI server | `127.0.0.1:5000` | Not reachable from the network. Every route, streams included, needs `X-BrotherEye-Token`. Only the API has it. |
 | Postgres | `127.0.0.1:5432` / `:5433` | Not reachable from the network. Production password is random (`.secrets`). |
 
@@ -29,7 +29,7 @@ strict headers, JSON audit log, TOTP), translated to Express and Next.js.
 
 | # | Threat | Controls |
 |---|---|---|
-| T1 | Password guessing and credential stuffing | Per-IP and per-email login limits; Argon2id; one generic error; optional TOTP; production accounts need admin approval before first sign-in. |
+| T1 | Password guessing and credential stuffing | Per-IP and per-email login limits; Argon2id; one generic error; optional TOTP; nobody can join an organization without a single-use invitation from its admin. |
 | T2 | Logging in as someone else | Only a correct password (plus TOTP code when enabled) creates a session. Session ids are 256-bit random, stored only as SHA-256 hashes, rotated at login, `HttpOnly` + `Secure` + `__Host-` + `SameSite=Strict`. All SQL is parameterised (see [Access control](access-control.md#sql-injection)), so the login query cannot be rewritten. |
 | T3 | Cross-site request forgery | `SameSite=Strict`; synchronizer token on every write; double-submit token for login/registration; `Origin` must equal the gateway's own origin; `Sec-Fetch-Site` other than `same-origin` (or `none`) is refused; no CORS at all. |
 | T4 | Cross-site scripting | React escapes all data; no HTML sinks in the code (`static-scan.mjs`); per-response nonce CSP, so injected scripts, event handlers and `javascript:` URLs do not run; API answers JSON with `nosniff`; the session cookie is unreadable from JavaScript; the CSV import refuses `<` and `>`. |
@@ -64,11 +64,11 @@ strict headers, JSON audit log, TOTP), translated to Express and Next.js.
 
 ## Production checklist
 
-- [ ] Run with `start-prod.ps1` (production build, `NODE_ENV=production`, HSTS, approval for new accounts, random DB password).
+- [ ] Run with `start-prod.ps1` (production build, `NODE_ENV=production`, HSTS, random DB password).
 - [ ] Trust `certs\ca.crt` on every machine that opens the dashboard (`ops\trust-ca.ps1` on Windows).
 - [ ] For LAN access: `ops\new-certs.ps1 -Force -Names <server-ip-or-name>`, `start-prod.ps1 -Lan`, and as
       Administrator `ops\firewall.ps1 -AllowGatewayFromLan`.
-- [ ] Create the admin account first, then approve colleagues on **Users**; set `ALLOW_REGISTRATION=false` when done.
+- [ ] Register your organization first, invite colleagues from **Members**, then set `ALLOW_REGISTRATION=false`.
 - [ ] Ask admins to turn on two-factor authentication (Account page).
 - [ ] Back up `.secrets\brothereye.env` and `certs\` somewhere safe (losing `AUTH_SECRET` resets 2FA; losing the
       CA means re-trusting a new one everywhere).

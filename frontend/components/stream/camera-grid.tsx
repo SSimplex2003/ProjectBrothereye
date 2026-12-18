@@ -20,9 +20,9 @@ interface CameraGridProps {
   emptyMessage?: string
 }
 
-export function CameraGrid({ 
-  cameras, 
-  onCameraClick, 
+export function CameraGrid({
+  cameras,
+  onCameraClick,
   onCameraDelete,
   emptyMessage = "No cameras added"
 }: CameraGridProps) {
@@ -57,7 +57,7 @@ export function CameraGrid({
           camera={camera}
           latestActivity={latestActivityByCamera.get(camera.id)}
           onClick={() => onCameraClick?.(camera)}
-          onDelete={() => onCameraDelete?.(camera.id)}
+          onDelete={onCameraDelete ? () => onCameraDelete(camera.id) : undefined}
         />
       ))}
     </div>

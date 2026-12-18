@@ -34,6 +34,28 @@ CREATE TABLE IF NOT EXISTS invitations (
 );
 CREATE INDEX IF NOT EXISTS idx_invitations_org ON invitations(organization_id);
 
+-- The AI server writes these two tables (docs/api/ai-server.md). No earlier
+-- migration creates them, so on a fresh database they are created here, with the
+-- documented columns, before they get their tenant column.
+CREATE TABLE IF NOT EXISTS cycle_logs (
+  id          SERIAL PRIMARY KEY,
+  camera_id   TEXT,
+  worker_name TEXT,
+  action_type TEXT,
+  cycle_count INTEGER,
+  duration_s  NUMERIC,
+  ts          TIMESTAMPTZ
+);
+CREATE TABLE IF NOT EXISTS workflow_cycles (
+  id          SERIAL PRIMARY KEY,
+  camera_id   TEXT,
+  steps       TEXT,
+  duration_s  NUMERIC,
+  start_time  TIMESTAMPTZ,
+  end_time    TIMESTAMPTZ,
+  cycle_count INTEGER
+);
+
 -- Tenant column on every data table.
 ALTER TABLE cameras         ADD COLUMN IF NOT EXISTS organization_id INTEGER REFERENCES organizations(id) ON DELETE CASCADE;
 ALTER TABLE stations        ADD COLUMN IF NOT EXISTS organization_id INTEGER REFERENCES organizations(id) ON DELETE CASCADE;

@@ -16,9 +16,10 @@ dashboard with stations, shift planning, cycle templates, alerts and history.
 **Security**
 - **One encrypted door:** a single HTTPS gateway (TLS 1.3 only, certificate from your own name-constrained CA);
   the API, AI server and database listen on 127.0.0.1 only. By default nothing at all is reachable from the network.
-- **Private cameras:** each camera, its video and its events are visible only to the account that added it.
-- Accounts with roles (**admin**, **operator**, **viewer**), Argon2id hashing, optional TOTP two-factor,
-  admin approval for new accounts in production
+- **Organizations:** each organization sees only its own cameras, stations, planning, alerts and history. Whoever
+  registers an organization is its one **admin**; **viewers** join only through a single-use email invitation
+  and can only read (camera URLs stay hidden from them).
+- Argon2id hashing, optional TOTP two-factor
 - Server-side sessions in `__Host-` cookies (`Secure`, `HttpOnly`, `SameSite=Strict`), 15-minute idle and
   12-hour absolute expiry; CSRF tokens and a same-origin check on every write; no CORS
 - **CSV-only upload** with type, name, size and content checks; every other request body must be JSON;

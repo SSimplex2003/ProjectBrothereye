@@ -3,7 +3,7 @@ import express from "express"
 import pg from "pg"
 import { ensureAuthSchema, errorHandler, installAuth, installEarlyMiddleware } from "./auth/index.js"
 import { CSV_LIMIT_BYTES, CsvRejected, checkCsvRequest, parseCsv, sniffCsv, toPlanningEntries } from "./csv-import.js"
-import { CAMERA_NAME, createStreamRouter } from "./streams.js"
+import { CAMERA_NAME, aiIdFor, createStreamRouter } from "./streams.js"
 
 const { Pool } = pg
 
@@ -60,6 +60,40 @@ function logDbError(prefix, err) {
   })
 }
 
+// Every row of factory data belongs to one organization, and every route below
+// reads and writes only the caller's (req.user.organization_id). Rows of another
+// organization answer exactly like rows that do not exist.
+const orgOf = (req) => req.user.organization_id
+
+const isId = (v) => /^[1-9][0-9]{0,9}$/.test(String(v)) && Number(v) <= 2147483647
+
+// Ids sent in request bodies must name a row of the caller's own organization.
+const BELONGS = {
+  station: "SELECT 1 FROM stations WHERE id = $1 AND organization_id = $2",
+  shift: "SELECT 1 FROM shifts WHERE id = $1 AND organization_id = $2",
+  "cycle template": "SELECT 1 FROM cycle_templates WHERE id = $1 AND organization_id = $2",
+  camera: "SELECT 1 FROM cameras WHERE id = $1 AND organization_id = $2",
+}
+
+/** Checks each { kind: id } (empty values are skipped). Answers 400 and returns false on the first unknown id. */
+async function checkRefs(req, res, refs) {
+  for (const [kind, value] of Object.entries(refs)) {
+    if (value === undefined || value === null || value === "") continue
+    const ok = isId(value) && (await pool.query(BELONGS[kind], [Number(value), orgOf(req)])).rows.length > 0
+    if (!ok) {
+      res.status(400).json({ error: `Unknown ${kind}` })
+      return false
+    }
+  }
+  return true
+}
+
+/** A camera's source URL may carry its credentials: only the administrator receives it. */
+function cameraForRole(req, row) {
+  if (row && req.user.role !== "admin") delete row.stream_url
+  return row
+}
+
 // DB test on startup
 async function testDb() {
   try {
@@ -73,7 +107,7 @@ testDb()
 ensureAuthSchema(pool).catch((e) => logDbError("[Auth] Could not create auth tables", e))
 
 // =====================
-// CAMERA VIDEO / AI SERVER (owner-only)
+// CAMERA VIDEO / AI SERVER (organization-scoped)
 // =====================
 // /api/stream/cameras, /video/:id, /snapshot/:id, /rtsp/:id, /events, /health
 app.use("/api/stream", createStreamRouter({ pool, logDbError }))
@@ -87,11 +121,11 @@ app.get("/api/cameras", async (req, res) => {
   try {
     const result = await pool.query(
       `SELECT id, name, location, stream_url, mode, notes, created_at
-       FROM cameras WHERE owner_user_id = $1
+       FROM cameras WHERE organization_id = $1
        ORDER BY name`,
-      [req.user.id],
+      [orgOf(req)],
     )
-    res.json(result.rows)
+    res.json(result.rows.map((row) => cameraForRole(req, row)))
   } catch (error) {
     logDbError("Error fetching cameras", error)
     res.status(500).json({ error: "Failed to fetch cameras" })
@@ -103,14 +137,14 @@ app.get("/api/cameras/:id", async (req, res) => {
   try {
     const { id } = req.params
     const result = await pool.query(
-      `SELECT id, name, location, stream_url, mode, notes, created_at FROM cameras WHERE id = $1 AND owner_user_id = $2`,
-      [id, req.user.id],
+      `SELECT id, name, location, stream_url, mode, notes, created_at FROM cameras WHERE id = $1 AND organization_id = $2`,
+      [id, orgOf(req)],
     )
 
     if (result.rows.length === 0) {
       return res.status(404).json({ error: "Camera not found" })
     }
-    res.json(result.rows[0])
+    res.json(cameraForRole(req, result.rows[0]))
   } catch (error) {
     logDbError("Error fetching camera", error)
     res.status(500).json({ error: "Failed to fetch camera" })
@@ -137,10 +171,10 @@ app.post("/api/cameras", async (req, res) => {
     }
 
     const result = await pool.query(
-      `INSERT INTO cameras (name, location, stream_url, mode, notes, owner_user_id)
-       VALUES ($1, $2, $3, $4, $5, $6)
+      `INSERT INTO cameras (name, location, stream_url, mode, notes, owner_user_id, organization_id, ai_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
        RETURNING id, name, location, stream_url, mode, notes, created_at`,
-      [name, location || null, stream_url, mode || "mjpeg", notes || null, req.user.id],
+      [name, location || null, stream_url, mode || "mjpeg", notes || null, req.user.id, orgOf(req), aiIdFor(orgOf(req), name)],
     )
     res.status(201).json(result.rows[0])
   } catch (error) {
@@ -169,15 +203,15 @@ app.put("/api/cameras/:id", async (req, res) => {
     }
 
     const result = await pool.query(
-      `UPDATE cameras 
+      `UPDATE cameras
        SET name = COALESCE($1, name),
            location = COALESCE($2, location),
            stream_url = COALESCE($3, stream_url),
            mode = COALESCE($4, mode),
            notes = COALESCE($5, notes)
-       WHERE id = $6 AND owner_user_id = $7
+       WHERE id = $6 AND organization_id = $7
        RETURNING id, name, location, stream_url, mode, notes, created_at`,
-      [name, location, stream_url, mode, notes, id, req.user.id],
+      [name, location, stream_url, mode, notes, id, orgOf(req)],
     )
 
     if (result.rows.length === 0) {
@@ -198,8 +232,8 @@ app.delete("/api/cameras/:id", async (req, res) => {
   try {
     const { id } = req.params
     const result = await pool.query(
-      "DELETE FROM cameras WHERE id = $1 AND owner_user_id = $2 RETURNING id, name",
-      [id, req.user.id],
+      "DELETE FROM cameras WHERE id = $1 AND organization_id = $2 RETURNING id, name",
+      [id, orgOf(req)],
     )
 
     if (result.rows.length === 0) {
@@ -216,50 +250,26 @@ app.delete("/api/cameras/:id", async (req, res) => {
 // WORKERS ENDPOINTS
 // =====================
 
-// GET /api/workers - distinct list of workers
+// GET /api/workers - distinct list of the organization's workers
 app.get("/api/workers", async (req, res) => {
   try {
-    const result = await pool.query(`
-      SELECT DISTINCT worker_name 
-      FROM (
-        SELECT worker_name FROM activity_state WHERE worker_name IS NOT NULL
-        UNION
-        SELECT worker_name FROM activity_logs WHERE worker_name IS NOT NULL
-        UNION
-        SELECT worker_name FROM station_plan WHERE worker_name IS NOT NULL
-      ) AS combined
-      WHERE worker_name IS NOT NULL AND worker_name != ''
-      ORDER BY worker_name
-    `)
-    
-    // If no workers found from activity, return default operators
-    if (result.rows.length === 0) {
-      return res.json([
-        'John Smith',
-        'Maria Garcia', 
-        'James Wilson',
-        'Sarah Johnson',
-        'Michael Brown',
-        'Emily Davis',
-        'Robert Taylor',
-        'Jennifer Martinez'
-      ])
-    }
-    
+    const result = await pool.query(
+      `SELECT DISTINCT worker_name
+       FROM (
+         SELECT worker_name FROM activity_state WHERE organization_id = $1
+         UNION
+         SELECT worker_name FROM activity_logs WHERE organization_id = $1
+         UNION
+         SELECT worker_name FROM station_plan WHERE organization_id = $1
+       ) AS combined
+       WHERE worker_name IS NOT NULL AND worker_name != ''
+       ORDER BY worker_name`,
+      [orgOf(req)],
+    )
     res.json(result.rows.map((row) => row.worker_name))
   } catch (error) {
     logDbError("Error fetching workers", error)
-    // Return default operators on error
-    res.json([
-      'John Smith',
-      'Maria Garcia', 
-      'James Wilson',
-      'Sarah Johnson',
-      'Michael Brown',
-      'Emily Davis',
-      'Robert Taylor',
-      'Jennifer Martinez'
-    ])
+    res.status(500).json({ error: "Failed to fetch workers" })
   }
 })
 
@@ -267,14 +277,15 @@ app.get("/api/workers", async (req, res) => {
 app.get("/api/workers/current", async (req, res) => {
   try {
     const result = await pool.query(`
-      SELECT 
+      SELECT
         worker_name,
         last_activity AS current_activity,
         last_start_time AS session_start_time,
         last_seen_time AS last_event_time
       FROM activity_state
+      WHERE organization_id = $1
       ORDER BY worker_name
-    `)
+    `, [orgOf(req)])
     res.json(result.rows)
   } catch (error) {
     // If table doesn't exist or other DB error, return empty array instead of 500
@@ -318,9 +329,10 @@ app.get("/api/activity", async (req, res) => {
              COALESCE(duration_minutes, 0)::float8 AS duration_minutes
       FROM activity_logs
       WHERE worker_name = $1 AND start_time::date >= $2::date AND start_time::date <= $3::date
+        AND organization_id = $4
       ORDER BY start_time DESC
     `,
-      [worker_name, startDate, endDate],
+      [String(worker_name), startDate, endDate, orgOf(req)],
     )
 
     res.json(result.rows)
@@ -360,10 +372,11 @@ app.get("/api/summary", async (req, res) => {
              COALESCE(SUM(duration_minutes), 0)::float8 AS total_minutes
       FROM activity_logs
       WHERE start_time::date >= $1::date AND start_time::date <= $2::date
+        AND organization_id = $3
       GROUP BY worker_name, activity_type
       ORDER BY worker_name, total_minutes DESC
     `,
-      [startDate, endDate],
+      [startDate, endDate, orgOf(req)],
     )
 
     res.json(result.rows)
@@ -385,48 +398,29 @@ app.get("/api/health", (req, res) => {
 // STATIONS ENDPOINTS (WITH CAMERA SUPPORT)
 // =====================
 
-// Stations are shared, cameras are not: a station's camera (id, name, stream)
-// is only returned to the user who owns that camera.
-async function ownedCameraNames(userId) {
-  const r = await pool.query("SELECT name FROM cameras WHERE owner_user_id = $1", [userId])
-  return new Set(r.rows.map((c) => c.name))
-}
-
-function hideForeignCamera(row, mine) {
-  const streamName = row.camera_stream_url ? decodeURIComponent(String(row.camera_stream_url).split("/").pop()) : null
-  if (row.camera_id != null && row.camera_name == null) {
-    row.camera_id = null
-    row.camera_mode = null
-  }
-  if (streamName && !mine.has(streamName)) row.camera_stream_url = null
-  return row
-}
-
 const STATION_STREAM = /^\/api\/stream\/(video|rtsp)\/[A-Za-z0-9][A-Za-z0-9 _.%-]{0,190}$/
 
-/** A station may only point at one of the caller's own cameras / streams. */
-async function checkStationCamera(req, res) {
-  const { camera_id, camera_stream_url } = req.body
+/** A station may only point at its own organization's cameras, streams and cycle templates. */
+async function checkStationRefs(req, res) {
+  const { camera_id, camera_stream_url, cycle_template_id } = req.body
   if (camera_stream_url != null && camera_stream_url !== "" && !STATION_STREAM.test(String(camera_stream_url))) {
     res.status(400).json({ error: "camera_stream_url must be one of your BrotherEye camera streams" })
     return false
   }
   if (camera_stream_url) {
-    const name = decodeURIComponent(String(camera_stream_url).split("/").pop())
-    const r = await pool.query("SELECT 1 FROM cameras WHERE name = $1 AND owner_user_id = $2", [name, req.user.id])
+    let name
+    try {
+      name = decodeURIComponent(String(camera_stream_url).split("/").pop())
+    } catch {
+      name = ""
+    }
+    const r = await pool.query("SELECT 1 FROM cameras WHERE name = $1 AND organization_id = $2", [name, orgOf(req)])
     if (r.rows.length === 0) {
       res.status(400).json({ error: "Unknown camera" })
       return false
     }
   }
-  if (camera_id != null && camera_id !== "") {
-    const r = await pool.query("SELECT 1 FROM cameras WHERE id = $1 AND owner_user_id = $2", [camera_id, req.user.id])
-    if (r.rows.length === 0) {
-      res.status(400).json({ error: "Unknown camera" })
-      return false
-    }
-  }
-  return true
+  return checkRefs(req, res, { camera: camera_id, "cycle template": cycle_template_id })
 }
 
 // GET /api/stations - get all stations with camera and template info
@@ -441,12 +435,11 @@ app.get("/api/stations", async (req, res) => {
         c.name AS camera_name,
         CASE WHEN c.id IS NULL THEN NULL ELSE '/api/stream/video/' || c.name END AS camera_stream_url_default
       FROM stations s
-      LEFT JOIN cycle_templates ct ON s.cycle_template_id = ct.id
-      LEFT JOIN cameras c ON s.camera_id = c.id AND c.owner_user_id = $1
+      LEFT JOIN cycle_templates ct ON s.cycle_template_id = ct.id AND ct.organization_id = s.organization_id
+      LEFT JOIN cameras c ON s.camera_id = c.id AND c.organization_id = s.organization_id
+      WHERE s.organization_id = $1
       ORDER BY s.name
-    `, [req.user.id])
-    const mine = await ownedCameraNames(req.user.id)
-    result.rows.forEach((row) => hideForeignCamera(row, mine))
+    `, [orgOf(req)])
     res.json(result.rows)
   } catch (error) {
     logDbError("Error fetching stations", error)
@@ -462,13 +455,13 @@ app.post("/api/stations", async (req, res) => {
     if (!name || !station_type) {
       return res.status(400).json({ error: "name and station_type are required" })
     }
-    if (!(await checkStationCamera(req, res))) return
+    if (!(await checkStationRefs(req, res))) return
 
     const result = await pool.query(
-      `INSERT INTO stations (name, station_type, has_robot, is_active, notes, cycle_template_id, camera_id, camera_mode, camera_stream_url, expected_operator_name)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+      `INSERT INTO stations (name, station_type, has_robot, is_active, notes, cycle_template_id, camera_id, camera_mode, camera_stream_url, expected_operator_name, organization_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
        RETURNING *`,
-      [name, station_type, has_robot ?? false, is_active ?? true, notes || null, cycle_template_id || null, camera_id || null, camera_mode || "mjpeg", camera_stream_url || null, expected_operator_name || null],
+      [name, station_type, has_robot ?? false, is_active ?? true, notes || null, cycle_template_id || null, camera_id || null, camera_mode || "mjpeg", camera_stream_url || null, expected_operator_name || null, orgOf(req)],
     )
     res.status(201).json(result.rows[0])
   } catch (error) {
@@ -493,12 +486,10 @@ app.get("/api/stations/:id", async (req, res) => {
         c.name AS camera_name,
         CASE WHEN c.id IS NULL THEN NULL ELSE '/api/stream/video/' || c.name END AS camera_stream_url_default
       FROM stations s
-      LEFT JOIN cycle_templates ct ON s.cycle_template_id = ct.id
-      LEFT JOIN cameras c ON s.camera_id = c.id AND c.owner_user_id = $2
-      WHERE s.id = $1
-    `, [id, req.user.id])
-    const mine = await ownedCameraNames(req.user.id)
-    result.rows.forEach((row) => hideForeignCamera(row, mine))
+      LEFT JOIN cycle_templates ct ON s.cycle_template_id = ct.id AND ct.organization_id = s.organization_id
+      LEFT JOIN cameras c ON s.camera_id = c.id AND c.organization_id = s.organization_id
+      WHERE s.id = $1 AND s.organization_id = $2
+    `, [id, orgOf(req)])
 
     if (result.rows.length === 0) {
       return res.status(404).json({ error: "Station not found" })
@@ -515,10 +506,10 @@ app.put("/api/stations/:id", async (req, res) => {
   try {
     const { id } = req.params
     const { name, station_type, has_robot, is_active, notes, cycle_template_id, camera_id, camera_mode, camera_stream_url, expected_operator_name } = req.body
-    if (!(await checkStationCamera(req, res))) return
+    if (!(await checkStationRefs(req, res))) return
 
     const result = await pool.query(
-      `UPDATE stations 
+      `UPDATE stations
        SET name = COALESCE($1, name),
            station_type = COALESCE($2, station_type),
            has_robot = COALESCE($3, has_robot),
@@ -529,9 +520,9 @@ app.put("/api/stations/:id", async (req, res) => {
            camera_mode = COALESCE($8, camera_mode),
            camera_stream_url = $9,
            expected_operator_name = $10
-       WHERE id = $11
+       WHERE id = $11 AND organization_id = $12
        RETURNING *`,
-      [name, station_type, has_robot, is_active, notes, cycle_template_id, camera_id, camera_mode, camera_stream_url, expected_operator_name, id],
+      [name, station_type, has_robot, is_active, notes, cycle_template_id || null, camera_id || null, camera_mode, camera_stream_url || null, expected_operator_name, id, orgOf(req)],
     )
 
     if (result.rows.length === 0) {
@@ -551,7 +542,7 @@ app.put("/api/stations/:id", async (req, res) => {
 app.delete("/api/stations/:id", async (req, res) => {
   try {
     const { id } = req.params
-    const result = await pool.query("DELETE FROM stations WHERE id = $1 RETURNING *", [id])
+    const result = await pool.query("DELETE FROM stations WHERE id = $1 AND organization_id = $2 RETURNING *", [id, orgOf(req)])
 
     if (result.rows.length === 0) {
       return res.status(404).json({ error: "Station not found" })
@@ -570,7 +561,7 @@ app.delete("/api/stations/:id", async (req, res) => {
 // GET /api/shifts
 app.get("/api/shifts", async (req, res) => {
   try {
-    const result = await pool.query(`SELECT * FROM shifts ORDER BY start_time`)
+    const result = await pool.query(`SELECT * FROM shifts WHERE organization_id = $1 ORDER BY start_time`, [orgOf(req)])
     res.json(result.rows)
   } catch (error) {
     logDbError("Error fetching shifts", error)
@@ -588,10 +579,10 @@ app.post("/api/shifts", async (req, res) => {
     }
 
     const result = await pool.query(
-      `INSERT INTO shifts (shift_name, start_time, end_time)
-       VALUES ($1, $2, $3)
+      `INSERT INTO shifts (shift_name, start_time, end_time, organization_id)
+       VALUES ($1, $2, $3, $4)
        RETURNING *`,
-      [shift_name, start_time, end_time],
+      [shift_name, start_time, end_time, orgOf(req)],
     )
     res.status(201).json(result.rows[0])
   } catch (error) {
@@ -607,13 +598,13 @@ app.put("/api/shifts/:id", async (req, res) => {
     const { shift_name, start_time, end_time } = req.body
 
     const result = await pool.query(
-      `UPDATE shifts 
+      `UPDATE shifts
        SET shift_name = COALESCE($1, shift_name),
            start_time = COALESCE($2, start_time),
            end_time = COALESCE($3, end_time)
-       WHERE id = $4
+       WHERE id = $4 AND organization_id = $5
        RETURNING *`,
-      [shift_name, start_time, end_time, id],
+      [shift_name, start_time, end_time, id, orgOf(req)],
     )
 
     if (result.rows.length === 0) {
@@ -630,7 +621,7 @@ app.put("/api/shifts/:id", async (req, res) => {
 app.delete("/api/shifts/:id", async (req, res) => {
   try {
     const { id } = req.params
-    const result = await pool.query("DELETE FROM shifts WHERE id = $1 RETURNING *", [id])
+    const result = await pool.query("DELETE FROM shifts WHERE id = $1 AND organization_id = $2 RETURNING *", [id, orgOf(req)])
 
     if (result.rows.length === 0) {
       return res.status(404).json({ error: "Shift not found" })
@@ -663,9 +654,9 @@ app.get("/api/planning", async (req, res) => {
        FROM station_plan sp
        JOIN stations s ON sp.station_id = s.id
        JOIN shifts sh ON sp.shift_id = sh.id
-       WHERE sp.plan_date = $1
+       WHERE sp.plan_date = $1 AND sp.organization_id = $2
        ORDER BY sh.start_time, s.name`,
-      [date],
+      [date, orgOf(req)],
     )
     res.json(result.rows)
   } catch (error) {
@@ -685,13 +676,14 @@ app.post("/api/planning", async (req, res) => {
     if (!isISODate(plan_date)) {
       return res.status(400).json({ error: "plan_date must be YYYY-MM-DD" })
     }
+    if (!(await checkRefs(req, res, { shift: shift_id, station: station_id }))) return
 
     // Check for duplicate worker assignment in same shift
     if (worker_name) {
       const duplicateCheck = await pool.query(
-        `SELECT 1 FROM station_plan 
-         WHERE plan_date = $1 AND shift_id = $2 AND worker_name = $3 AND station_id != $4`,
-        [plan_date, shift_id, worker_name, station_id],
+        `SELECT 1 FROM station_plan
+         WHERE plan_date = $1 AND shift_id = $2 AND worker_name = $3 AND station_id != $4 AND organization_id = $5`,
+        [plan_date, shift_id, worker_name, station_id, orgOf(req)],
       )
       if (duplicateCheck.rows.length > 0) {
         return res.status(400).json({
@@ -702,12 +694,12 @@ app.post("/api/planning", async (req, res) => {
     }
 
     const result = await pool.query(
-      `INSERT INTO station_plan (plan_date, shift_id, station_id, worker_name)
-       VALUES ($1, $2, $3, $4)
-       ON CONFLICT (plan_date, shift_id, station_id) 
+      `INSERT INTO station_plan (plan_date, shift_id, station_id, worker_name, organization_id)
+       VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (plan_date, shift_id, station_id)
        DO UPDATE SET worker_name = $4
        RETURNING *`,
-      [plan_date, shift_id, station_id, worker_name || null],
+      [plan_date, shift_id, station_id, worker_name || null, orgOf(req)],
     )
     res.status(201).json(result.rows[0])
   } catch (error) {
@@ -748,19 +740,20 @@ app.post(
       return res.json({ file: req.csvFileName, rows: entries, errors: parseErrors })
     }
 
+    const org = orgOf(req)
     const client = await pool.connect()
     try {
       await client.query("BEGIN")
 
-      // Get existing stations
-      const stationsResult = await client.query("SELECT id, name FROM stations")
+      // Get the organization's stations
+      const stationsResult = await client.query("SELECT id, name FROM stations WHERE organization_id = $1", [org])
       const stationMap = {}
       stationsResult.rows.forEach(s => {
         stationMap[s.name.toLowerCase()] = s.id
       })
 
       // Get existing shifts
-      const shiftsResult = await client.query("SELECT id, shift_name FROM shifts")
+      const shiftsResult = await client.query("SELECT id, shift_name FROM shifts WHERE organization_id = $1", [org])
       const shiftMap = {}
       shiftsResult.rows.forEach(s => {
         const shiftNum = s.shift_name.match(/\d+/)?.[0]
@@ -781,8 +774,8 @@ app.post(
         for (let i = 0; i < defaultShifts.length; i++) {
           const shift = defaultShifts[i]
           const result = await client.query(
-            "INSERT INTO shifts (shift_name, start_time, end_time) VALUES ($1, $2, $3) RETURNING id",
-            [shift.name, shift.start, shift.end]
+            "INSERT INTO shifts (shift_name, start_time, end_time, organization_id) VALUES ($1, $2, $3, $4) RETURNING id",
+            [shift.name, shift.start, shift.end, org]
           )
           shiftMap[i + 1] = result.rows[0].id
           shiftMap[shift.name.toLowerCase()] = result.rows[0].id
@@ -805,11 +798,11 @@ app.post(
         let stationId = stationMap[station_name.toLowerCase()]
         if (!stationId) {
           const newStation = await client.query(
-            `INSERT INTO stations (name, station_type, has_robot, is_active, notes)
-             VALUES ($1, 'Assembly', false, true, 'Auto-created from planning import')
-             ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
+            `INSERT INTO stations (name, station_type, has_robot, is_active, notes, organization_id)
+             VALUES ($1, 'Assembly', false, true, 'Auto-created from planning import', $2)
+             ON CONFLICT (organization_id, name) DO UPDATE SET name = EXCLUDED.name
              RETURNING id`,
-            [station_name]
+            [station_name, org]
           )
           stationId = newStation.rows[0].id
           stationMap[station_name.toLowerCase()] = stationId
@@ -825,11 +818,11 @@ app.post(
 
         // Insert planning entry
         await client.query(
-          `INSERT INTO station_plan (plan_date, shift_id, station_id, worker_name)
-           VALUES ($1, $2, $3, $4)
-           ON CONFLICT (plan_date, shift_id, station_id) 
+          `INSERT INTO station_plan (plan_date, shift_id, station_id, worker_name, organization_id)
+           VALUES ($1, $2, $3, $4, $5)
+           ON CONFLICT (plan_date, shift_id, station_id)
            DO UPDATE SET worker_name = $4`,
-          [date, shiftId, stationId, operator_name || null]
+          [date, shiftId, stationId, operator_name || null, org]
         )
         imported++
       }
@@ -858,7 +851,7 @@ app.post(
 app.delete("/api/planning/:id", async (req, res) => {
   try {
     const { id } = req.params
-    const result = await pool.query("DELETE FROM station_plan WHERE id = $1 RETURNING *", [id])
+    const result = await pool.query("DELETE FROM station_plan WHERE id = $1 AND organization_id = $2 RETURNING *", [id, orgOf(req)])
 
     if (result.rows.length === 0) {
       return res.status(404).json({ error: "Planning entry not found" })
@@ -880,15 +873,16 @@ app.get("/api/cycle-templates", async (req, res) => {
     const { station_type } = req.query
 
     let query = `
-      SELECT ct.*, 
+      SELECT ct.*,
         COALESCE((SELECT SUM(cs.expected_seconds) FROM cycle_steps cs WHERE cs.template_id = ct.id), 0) AS total_expected_seconds
       FROM cycle_templates ct
+      WHERE ct.organization_id = $1
     `
-    const params = []
+    const params = [orgOf(req)]
 
     if (station_type) {
-      query += " WHERE ct.station_type = $1"
-      params.push(station_type)
+      query += " AND ct.station_type = $2"
+      params.push(String(station_type))
     }
     query += " ORDER BY ct.template_name"
 
@@ -910,10 +904,10 @@ app.post("/api/cycle-templates", async (req, res) => {
     }
 
     const result = await pool.query(
-      `INSERT INTO cycle_templates (station_type, template_name, tolerance_percent)
-       VALUES ($1, $2, $3)
+      `INSERT INTO cycle_templates (station_type, template_name, tolerance_percent, organization_id)
+       VALUES ($1, $2, $3, $4)
        RETURNING *`,
-      [station_type, template_name, tolerance_percent ?? 20],
+      [station_type, template_name, tolerance_percent ?? 20, orgOf(req)],
     )
     res.status(201).json(result.rows[0])
   } catch (error) {
@@ -929,13 +923,13 @@ app.put("/api/cycle-templates/:id", async (req, res) => {
     const { station_type, template_name, tolerance_percent } = req.body
 
     const result = await pool.query(
-      `UPDATE cycle_templates 
+      `UPDATE cycle_templates
        SET station_type = COALESCE($1, station_type),
            template_name = COALESCE($2, template_name),
            tolerance_percent = COALESCE($3, tolerance_percent)
-       WHERE id = $4
+       WHERE id = $4 AND organization_id = $5
        RETURNING *`,
-      [station_type, template_name, tolerance_percent, id],
+      [station_type, template_name, tolerance_percent, id, orgOf(req)],
     )
 
     if (result.rows.length === 0) {
@@ -952,7 +946,7 @@ app.put("/api/cycle-templates/:id", async (req, res) => {
 app.delete("/api/cycle-templates/:id", async (req, res) => {
   try {
     const { id } = req.params
-    const result = await pool.query("DELETE FROM cycle_templates WHERE id = $1 RETURNING *", [id])
+    const result = await pool.query("DELETE FROM cycle_templates WHERE id = $1 AND organization_id = $2 RETURNING *", [id, orgOf(req)])
 
     if (result.rows.length === 0) {
       return res.status(404).json({ error: "Cycle template not found" })
@@ -968,7 +962,13 @@ app.delete("/api/cycle-templates/:id", async (req, res) => {
 app.get("/api/cycle-templates/:id/steps", async (req, res) => {
   try {
     const { id } = req.params
-    const result = await pool.query(`SELECT * FROM cycle_steps WHERE template_id = $1 ORDER BY step_order`, [id])
+    const result = await pool.query(
+      `SELECT cs.* FROM cycle_steps cs
+       JOIN cycle_templates ct ON ct.id = cs.template_id
+       WHERE cs.template_id = $1 AND ct.organization_id = $2
+       ORDER BY cs.step_order`,
+      [id, orgOf(req)],
+    )
     res.json(result.rows)
   } catch (error) {
     logDbError("Error fetching cycle steps", error)
@@ -984,6 +984,10 @@ app.post("/api/cycle-templates/:id/steps", async (req, res) => {
 
     if (!step_name || expected_seconds === undefined || step_order === undefined) {
       return res.status(400).json({ error: "step_name, expected_seconds, and step_order are required" })
+    }
+    const template = await pool.query(BELONGS["cycle template"], [id, orgOf(req)])
+    if (template.rows.length === 0) {
+      return res.status(404).json({ error: "Cycle template not found" })
     }
 
     const result = await pool.query(
@@ -1006,13 +1010,14 @@ app.put("/api/cycle-steps/:id", async (req, res) => {
     const { step_name, expected_seconds, step_order } = req.body
 
     const result = await pool.query(
-      `UPDATE cycle_steps 
-       SET step_name = COALESCE($1, step_name),
-           expected_seconds = COALESCE($2, expected_seconds),
-           step_order = COALESCE($3, step_order)
-       WHERE id = $4
-       RETURNING *`,
-      [step_name, expected_seconds, step_order, id],
+      `UPDATE cycle_steps cs
+       SET step_name = COALESCE($1, cs.step_name),
+           expected_seconds = COALESCE($2, cs.expected_seconds),
+           step_order = COALESCE($3, cs.step_order)
+       FROM cycle_templates ct
+       WHERE cs.id = $4 AND ct.id = cs.template_id AND ct.organization_id = $5
+       RETURNING cs.*`,
+      [step_name, expected_seconds, step_order, id, orgOf(req)],
     )
 
     if (result.rows.length === 0) {
@@ -1029,7 +1034,12 @@ app.put("/api/cycle-steps/:id", async (req, res) => {
 app.delete("/api/cycle-steps/:id", async (req, res) => {
   try {
     const { id } = req.params
-    const result = await pool.query("DELETE FROM cycle_steps WHERE id = $1 RETURNING *", [id])
+    const result = await pool.query(
+      `DELETE FROM cycle_steps cs USING cycle_templates ct
+       WHERE cs.id = $1 AND ct.id = cs.template_id AND ct.organization_id = $2
+       RETURNING cs.*`,
+      [id, orgOf(req)],
+    )
 
     if (result.rows.length === 0) {
       return res.status(404).json({ error: "Cycle step not found" })
@@ -1055,10 +1065,10 @@ app.get("/api/alerts", async (req, res) => {
       FROM alerts a
       LEFT JOIN stations s ON a.station_id = s.id
       LEFT JOIN shifts sh ON a.shift_id = sh.id
-      WHERE 1=1
+      WHERE a.organization_id = $1
     `
-    const params = []
-    let idx = 1
+    const params = [orgOf(req)]
+    let idx = 2
 
     if (date) {
       if (!isISODate(date)) return res.status(400).json({ error: "date must be YYYY-MM-DD" })
@@ -1067,7 +1077,7 @@ app.get("/api/alerts", async (req, res) => {
     }
     if (status) {
       query += ` AND a.status = $${idx++}`
-      params.push(status)
+      params.push(String(status))
     }
     query += " ORDER BY a.created_at DESC"
 
@@ -1089,10 +1099,10 @@ app.put("/api/alerts/:id/status", async (req, res) => {
       return res.status(400).json({ error: "Valid status required: Open, Acknowledged, or Resolved" })
     }
 
-    const result = await pool.query(`UPDATE alerts SET status = $1, updated_at = NOW() WHERE id = $2 RETURNING *`, [
-      status,
-      id,
-    ])
+    const result = await pool.query(
+      `UPDATE alerts SET status = $1, updated_at = NOW() WHERE id = $2 AND organization_id = $3 RETURNING *`,
+      [status, id, orgOf(req)],
+    )
 
     if (result.rows.length === 0) {
       return res.status(404).json({ error: "Alert not found" })
@@ -1108,13 +1118,16 @@ app.put("/api/alerts/:id/status", async (req, res) => {
 app.post("/api/alerts/recompute", async (req, res) => {
   try {
     const date = req.query.date || new Date().toISOString().split("T")[0]
-    
+    if (!isISODate(date)) return res.status(400).json({ error: "date must be YYYY-MM-DD" })
+    // Only this organization's stations, shifts, plans and activity are looked at.
+    const org = orgOf(req)
+
     let alertsCreated = 0
     const client = await pool.connect()
-    
+
     try {
       await client.query("BEGIN")
-      
+
       // Get all stations and shifts with their times (calculate expected_cycle_seconds from cycle_steps)
       const stationsResult = await client.query(`
         SELECT s.id, s.name, s.cycle_template_id, ct.tolerance_percent,
@@ -1123,53 +1136,54 @@ app.post("/api/alerts/recompute", async (req, res) => {
             0
           ) AS expected_cycle_seconds
         FROM stations s
-        LEFT JOIN cycle_templates ct ON s.cycle_template_id = ct.id
-        WHERE s.is_active = true
-      `)
-      const shiftsResult = await client.query("SELECT id, shift_name, start_time, end_time FROM shifts")
-      
+        LEFT JOIN cycle_templates ct ON s.cycle_template_id = ct.id AND ct.organization_id = s.organization_id
+        WHERE s.is_active = true AND s.organization_id = $1
+      `, [org])
+      const shiftsResult = await client.query("SELECT id, shift_name, start_time, end_time FROM shifts WHERE organization_id = $1", [org])
+
       // Get station plans for the date
       const plansResult = await client.query(
         `SELECT sp.*, s.name as station_name, sh.shift_name, sh.start_time as shift_start, sh.end_time as shift_end
          FROM station_plan sp
          JOIN stations s ON s.id = sp.station_id
          JOIN shifts sh ON sh.id = sp.shift_id
-         WHERE sp.plan_date = $1`,
-        [date]
+         WHERE sp.plan_date = $1 AND sp.organization_id = $2`,
+        [date, org]
       )
-      
+
       // Helper to create alert if not exists
       const createAlertIfNotExists = async (alertData) => {
         const { plan_date, station_id, shift_id, worker_name, alert_type, severity, message } = alertData
         const existing = await client.query(
-          `SELECT id FROM alerts 
-           WHERE plan_date = $1 
+          `SELECT id FROM alerts
+           WHERE plan_date = $1
            AND COALESCE(station_id, 0) = COALESCE($2, 0)
            AND COALESCE(shift_id, 0) = COALESCE($3, 0)
            AND COALESCE(worker_name, '') = COALESCE($4, '')
-           AND alert_type = $5 AND status != 'Resolved'`,
-          [plan_date, station_id || null, shift_id || null, worker_name || null, alert_type]
+           AND alert_type = $5 AND status != 'Resolved'
+           AND organization_id = $6`,
+          [plan_date, station_id || null, shift_id || null, worker_name || null, alert_type, org]
         )
-        
+
         if (existing.rows.length === 0) {
           await client.query(
-            `INSERT INTO alerts (plan_date, station_id, shift_id, worker_name, alert_type, severity, message, status)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, 'Open')`,
-            [plan_date, station_id || null, shift_id || null, worker_name || null, alert_type, severity, message]
+            `INSERT INTO alerts (plan_date, station_id, shift_id, worker_name, alert_type, severity, message, status, organization_id)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, 'Open', $8)`,
+            [plan_date, station_id || null, shift_id || null, worker_name || null, alert_type, severity, message, org]
           )
           alertsCreated++
           return true
         }
         return false
       }
-      
+
       // 1. Check for missing operators (stations without assigned workers)
       for (const station of stationsResult.rows) {
         for (const shift of shiftsResult.rows) {
           const plan = plansResult.rows.find(
             p => p.station_id === station.id && p.shift_id === shift.id
           )
-          
+
           if (!plan || !plan.worker_name) {
             await createAlertIfNotExists({
               plan_date: date,
@@ -1182,14 +1196,15 @@ app.post("/api/alerts/recompute", async (req, res) => {
           }
         }
       }
-      
+
       // 2. Check for operator not present at station (assigned but no activity)
       const now = new Date()
       const currentTime = now.toTimeString().slice(0, 8) // HH:MM:SS format
-      
+
       // Get current worker states from activity_state table
       const currentWorkersResult = await client.query(
-        `SELECT worker_name, last_activity, last_seen_time FROM activity_state`
+        `SELECT worker_name, last_activity, last_seen_time FROM activity_state WHERE organization_id = $1`,
+        [org]
       )
       const currentWorkerStates = {}
       for (const w of currentWorkersResult.rows) {
@@ -1198,28 +1213,28 @@ app.post("/api/alerts/recompute", async (req, res) => {
           lastSeen: w.last_seen_time
         }
       }
-      
+
       for (const plan of plansResult.rows) {
         // Check if current time is within shift hours
         const isCurrentShift = currentTime >= plan.shift_start && currentTime <= plan.shift_end
-        
+
         if (isCurrentShift && plan.worker_name) {
           // Check activity_state for this worker
           const workerState = currentWorkerStates[plan.worker_name]
-          const isStale = !workerState || 
-            !workerState.lastSeen || 
+          const isStale = !workerState ||
+            !workerState.lastSeen ||
             (now - new Date(workerState.lastSeen)) > 5 * 60 * 1000 // 5 minutes stale threshold
-          
+
           // Also check activity_logs as fallback
           const recentActivity = await client.query(
-            `SELECT COUNT(*) as count FROM activity_logs 
-             WHERE worker_name = $1 
+            `SELECT COUNT(*) as count FROM activity_logs
+             WHERE worker_name = $1 AND organization_id = $2
              AND start_time > NOW() - INTERVAL '15 minutes'`,
-            [plan.worker_name]
+            [plan.worker_name, org]
           )
-          
+
           const hasRecentActivity = parseInt(recentActivity.rows[0].count) > 0
-          
+
           if (isStale && !hasRecentActivity) {
             await createAlertIfNotExists({
               plan_date: date,
@@ -1233,30 +1248,30 @@ app.post("/api/alerts/recompute", async (req, res) => {
           }
         }
       }
-      
+
       // 3. Check for operator idle (assigned, present but not working)
       for (const plan of plansResult.rows) {
         const isCurrentShift = currentTime >= plan.shift_start && currentTime <= plan.shift_end
-        
+
         if (isCurrentShift && plan.worker_name) {
           // Check if operator has activity but last activity was "idle" or break > 10 min
           const lastActivity = await client.query(
-            `SELECT activity_type, start_time, end_time 
-             FROM activity_logs 
-             WHERE worker_name = $1
+            `SELECT activity_type, start_time, end_time
+             FROM activity_logs
+             WHERE worker_name = $1 AND organization_id = $2
              ORDER BY start_time DESC LIMIT 1`,
-            [plan.worker_name]
+            [plan.worker_name, org]
           )
-          
+
           if (lastActivity.rows.length > 0) {
             const lastAct = lastActivity.rows[0]
             const idleTypes = ['idle', 'break', 'waiting', 'stopped']
-            
+
             if (idleTypes.includes(lastAct.activity_type?.toLowerCase())) {
-              const idleMinutes = lastAct.end_time 
+              const idleMinutes = lastAct.end_time
                 ? (new Date(lastAct.end_time) - new Date(lastAct.start_time)) / 60000
                 : (now - new Date(lastAct.start_time)) / 60000
-              
+
               if (idleMinutes > 10) {
                 await createAlertIfNotExists({
                   plan_date: date,
@@ -1272,23 +1287,23 @@ app.post("/api/alerts/recompute", async (req, res) => {
           }
         }
       }
-      
+
       // 4. Check for overtime alerts
       for (const plan of plansResult.rows) {
         if (plan.worker_name) {
           // Check if operator is working past their shift end time
           const shiftEndToday = new Date(`${date}T${plan.shift_end}`)
-          
+
           if (now > shiftEndToday) {
             // Check if they have activity after shift end
             const overtimeActivity = await client.query(
-              `SELECT COUNT(*) as count FROM activity_logs 
-               WHERE worker_name = $1
+              `SELECT COUNT(*) as count FROM activity_logs
+               WHERE worker_name = $1 AND organization_id = $4
                AND DATE(start_time) = $2
                AND start_time::time > $3`,
-              [plan.worker_name, date, plan.shift_end]
+              [plan.worker_name, date, plan.shift_end, org]
             )
-            
+
             if (parseInt(overtimeActivity.rows[0].count) > 0) {
               const overtimeMinutes = Math.round((now - shiftEndToday) / 60000)
               await createAlertIfNotExists({
@@ -1304,36 +1319,36 @@ app.post("/api/alerts/recompute", async (req, res) => {
           }
         }
       }
-      
+
       // 5. Check for cycle time issues (too slow or record-breaking fast)
       // Based on workers assigned to stations via planning
       for (const plan of plansResult.rows) {
         if (!plan.worker_name) continue
-        
+
         // Find the station and its expected cycle time
         const station = stationsResult.rows.find(s => s.id === plan.station_id)
         if (!station || !station.expected_cycle_seconds) continue
-        
+
         const tolerance = station.tolerance_percent || 20
         const expectedCycle = station.expected_cycle_seconds
         const minAcceptable = expectedCycle * (1 - tolerance / 100)
         const maxAcceptable = expectedCycle * (1 + tolerance / 100)
-        
+
         // Get today's cycle times for this worker (activity_logs doesn't have station_id, so we check by worker)
         const cycleTimes = await client.query(
-          `SELECT worker_name, 
+          `SELECT worker_name,
                   AVG(EXTRACT(EPOCH FROM (end_time - start_time))) as avg_cycle,
                   MIN(EXTRACT(EPOCH FROM (end_time - start_time))) as min_cycle,
                   COUNT(*) as cycle_count
-           FROM activity_logs 
-           WHERE worker_name = $1 
-           AND DATE(start_time) = $2 
+           FROM activity_logs
+           WHERE worker_name = $1 AND organization_id = $3
+           AND DATE(start_time) = $2
            AND activity_type = 'cycle'
            AND end_time IS NOT NULL
            GROUP BY worker_name`,
-          [plan.worker_name, date]
+          [plan.worker_name, date, org]
         )
-        
+
         for (const ct of cycleTimes.rows) {
           // Check for slow cycles
           if (ct.avg_cycle > maxAcceptable) {
@@ -1346,22 +1361,22 @@ app.post("/api/alerts/recompute", async (req, res) => {
               message: `${ct.worker_name} avg cycle time (${Math.round(ct.avg_cycle)}s) exceeds expected (${expectedCycle}s) at ${station.name}`
             })
           }
-          
+
           // Check for record-breaking fast cycles (potential quality issue or new record)
           if (ct.min_cycle < minAcceptable && ct.cycle_count >= 3) {
             // Check if this is actually a new record for this worker
             const historicalMin = await client.query(
               `SELECT MIN(EXTRACT(EPOCH FROM (end_time - start_time))) as all_time_min
-               FROM activity_logs 
-               WHERE worker_name = $1 
+               FROM activity_logs
+               WHERE worker_name = $1 AND organization_id = $3
                AND activity_type = 'cycle'
                AND end_time IS NOT NULL
                AND DATE(start_time) < $2`,
-              [ct.worker_name, date]
+              [ct.worker_name, date, org]
             )
-            
+
             const allTimeMin = historicalMin.rows[0]?.all_time_min
-            
+
             if (!allTimeMin || ct.min_cycle < allTimeMin) {
               await createAlertIfNotExists({
                 plan_date: date,
@@ -1375,17 +1390,17 @@ app.post("/api/alerts/recompute", async (req, res) => {
           }
         }
       }
-      
+
       // 6. Check for stale data (workers with no recent activity)
       const activityResult = await client.query(
         `SELECT DISTINCT worker_name, MAX(start_time) as last_activity
          FROM activity_logs
-         WHERE DATE(start_time) = $1
+         WHERE DATE(start_time) = $1 AND organization_id = $2
          GROUP BY worker_name
          HAVING MAX(start_time) < NOW() - INTERVAL '30 minutes'`,
-        [date]
+        [date, org]
       )
-      
+
       for (const stale of activityResult.rows) {
         await createAlertIfNotExists({
           plan_date: date,
@@ -1395,7 +1410,7 @@ app.post("/api/alerts/recompute", async (req, res) => {
           message: `No recent activity data from ${stale.worker_name}`
         })
       }
-      
+
       await client.query("COMMIT")
       res.json({ success: true, alerts_created: alertsCreated })
     } catch (e) {
@@ -1424,12 +1439,13 @@ app.post("/api/alerts", async (req, res) => {
     if (!["Info", "Warning", "Error"].includes(severity)) {
       return res.status(400).json({ error: "severity must be Info, Warning, or Error" })
     }
+    if (!(await checkRefs(req, res, { station: station_id, shift: shift_id }))) return
 
     const result = await pool.query(
-      `INSERT INTO alerts (plan_date, station_id, shift_id, worker_name, alert_type, severity, message, status)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, 'Open')
+      `INSERT INTO alerts (plan_date, station_id, shift_id, worker_name, alert_type, severity, message, status, organization_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'Open', $8)
        RETURNING *`,
-      [plan_date, station_id || null, shift_id || null, worker_name || null, alert_type, severity, message]
+      [plan_date, station_id || null, shift_id || null, worker_name || null, alert_type, severity, message, orgOf(req)]
     )
 
     // Fetch with station and shift names
@@ -1438,8 +1454,8 @@ app.post("/api/alerts", async (req, res) => {
        FROM alerts a
        LEFT JOIN stations s ON a.station_id = s.id
        LEFT JOIN shifts sh ON a.shift_id = sh.id
-       WHERE a.id = $1`,
-      [result.rows[0].id]
+       WHERE a.id = $1 AND a.organization_id = $2`,
+      [result.rows[0].id, orgOf(req)]
     )
 
     res.status(201).json(alert.rows[0])
@@ -1543,14 +1559,14 @@ app.put("/api/dashboard/widgets/bulk-reorder", async (req, res) => {
     const client = await pool.connect()
     try {
       await client.query("BEGIN")
-      
+
       for (const w of widgets) {
         await client.query(
           `UPDATE dashboard_widgets SET page_index = $1, position = $2, updated_at = NOW() WHERE id = $3 AND user_id = $4`,
           [w.page_index, w.position, w.id, String(req.user.id)]
         )
       }
-      
+
       await client.query("COMMIT")
       res.json({ success: true, updated: widgets.length })
     } catch (e) {
@@ -1572,7 +1588,7 @@ app.put("/api/dashboard/widgets/:id", async (req, res) => {
     const { page_index, position, widget_type, config } = req.body
 
     const result = await pool.query(
-      `UPDATE dashboard_widgets 
+      `UPDATE dashboard_widgets
        SET page_index = COALESCE($1, page_index),
            position = COALESCE($2, position),
            widget_type = COALESCE($3, widget_type),

@@ -5,7 +5,8 @@
 //    so only those scripts run: an injected <script>, inline event handler or
 //    javascript: URL has no nonce and is blocked by the browser. ('strict-dynamic'
 //    lets the nonce'd bootstrap load the app's own chunks.)
-// 2. Sign-in gate: visitors without a session cookie go to /login. This is a
+// 2. Sign-in gate: visitors without a session cookie go to /login (except the
+//    public pages: landing, sign-in, invitation acceptance, cookie policy). This is a
 //    convenience gate only: the cookie's *validity* is checked by the Express API
 //    on every data request (and by AuthProvider on page load), so a forged cookie
 //    gets an empty shell that immediately redirects to /login.
@@ -14,7 +15,7 @@ import { NextResponse } from "next/server"
 import type { NextRequest } from "next/server"
 
 const SESSION_COOKIES = ["__Host-be_sid", "be_sid"]
-const PUBLIC_PAGES = ["/login", "/cookies"]
+const PUBLIC_PAGES = ["/login", "/invite", "/cookies"]
 const isDev = process.env.NODE_ENV !== "production"
 
 function contentSecurityPolicy(nonce: string) {

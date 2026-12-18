@@ -8,19 +8,33 @@
 // call is same-origin: no CORS, no second port, nothing else exposed.
 export const API_BASE = ""
 
-export type Role = "admin" | "operator" | "viewer"
+// Every account belongs to one organization. Its administrator (the account
+// that registered it) changes things; viewers, who join by invitation, read.
+export type Role = "admin" | "viewer"
+export type AccountType = Role
+
+export interface Organization {
+  id: number
+  name: string
+}
 
 export interface SessionUser {
   id: number
   email: string
   role: Role
   mfa_enabled: boolean
+  organization: Organization
+}
+
+export const ROLE_LABEL: Record<Role, string> = { admin: "Administrator", viewer: "Viewer" }
+
+/** True when the signed-in user may change the organization's data. */
+export function canEdit(user: SessionUser | null | undefined) {
+  return user?.role === "admin"
 }
 
 export interface AuthConfig {
   registration_open: boolean
-  first_user: boolean
-  approval_required?: boolean
   password_min_length: number
   password_max_length: number
 }
@@ -38,8 +52,9 @@ export class ApiError extends Error {
 }
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"])
-// Pages anyone may open: the landing page (exactly "/"), sign-in and the cookie policy.
-export const PUBLIC_PATHS = ["/login", "/cookies"]
+// Pages anyone may open: the landing page (exactly "/"), sign-in, accepting an
+// invitation and the cookie policy.
+export const PUBLIC_PATHS = ["/login", "/invite", "/cookies"]
 
 export function isPublicPath(pathname: string) {
   return pathname === "/" || PUBLIC_PATHS.some((p) => pathname === p || pathname.startsWith(`${p}/`))
@@ -151,19 +166,41 @@ export async function getAuthConfig(): Promise<AuthConfig> {
   return res.json()
 }
 
-export async function login(email: string, password: string, totpCode?: string): Promise<SessionUser> {
-  const res = await preSessionPost("/api/auth/login", { email, password, ...(totpCode ? { totp_code: totpCode } : {}) })
+async function signedIn(res: Response): Promise<SessionUser> {
   const data = (await res.json()) as { user: SessionUser; csrf_token: string }
   setCsrfToken(data.csrf_token)
   return data.user
 }
 
-export async function register(
-  email: string,
-  password: string,
-): Promise<{ email: string; role: Role; pending_approval?: boolean }> {
-  const res = await preSessionPost("/api/auth/register", { email, password })
-  return res.json()
+export async function login(email: string, password: string, accountType: AccountType, totpCode?: string): Promise<SessionUser> {
+  return signedIn(
+    await preSessionPost("/api/auth/login", {
+      email,
+      password,
+      account_type: accountType,
+      ...(totpCode ? { totp_code: totpCode } : {}),
+    }),
+  )
+}
+
+/** Creates a new organization with this account as its administrator, and signs in. */
+export async function registerOrganization(organizationName: string, email: string, password: string): Promise<SessionUser> {
+  return signedIn(await preSessionPost("/api/auth/register", { organization_name: organizationName, email, password }))
+}
+
+export interface InviteDetails {
+  email: string
+  organization_name: string
+  expires_at: string
+}
+
+export async function inspectInvite(token: string): Promise<InviteDetails> {
+  return (await preSessionPost("/api/auth/invite/inspect", { token })).json()
+}
+
+/** Creates the viewer account the invitation is for, and signs in. */
+export async function acceptInvite(token: string, password: string): Promise<SessionUser> {
+  return signedIn(await preSessionPost("/api/auth/invite/accept", { token, password }))
 }
 
 // ---------------------------------------------------------------------------
@@ -204,7 +241,31 @@ export async function disableMfa(code: string) {
 }
 
 // ---------------------------------------------------------------------------
-// Admin: user management
+// Organization
+// ---------------------------------------------------------------------------
+export interface OrganizationSummary extends Organization {
+  created_at: string
+  member_count: number
+}
+
+export async function getOrganization(): Promise<OrganizationSummary> {
+  const res = await apiFetch(`${API_BASE}/api/organization`)
+  if (!res.ok) throw await toApiError(res)
+  return res.json()
+}
+
+export async function renameOrganization(name: string): Promise<OrganizationSummary> {
+  const res = await apiFetch(`${API_BASE}/api/organization`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  })
+  if (!res.ok) throw await toApiError(res)
+  return res.json()
+}
+
+// ---------------------------------------------------------------------------
+// Admin: members and invitations of the organization
 // ---------------------------------------------------------------------------
 export interface ManagedUser {
   id: number
@@ -216,18 +277,58 @@ export interface ManagedUser {
   last_login_at: string | null
 }
 
-export async function listUsers(): Promise<ManagedUser[]> {
+export interface PendingInvitation {
+  id: number
+  email: string
+  created_at: string
+  expires_at: string
+}
+
+export interface Members {
+  members: ManagedUser[]
+  invitations: PendingInvitation[]
+  mail_configured: boolean
+}
+
+export interface InviteResult {
+  invitation: PendingInvitation
+  emailed: boolean
+  invite_url?: string
+  mail_error?: boolean
+}
+
+export async function listMembers(): Promise<Members> {
   const res = await apiFetch(`${API_BASE}/api/users`)
   if (!res.ok) throw await toApiError(res)
   return res.json()
 }
 
-export async function updateUser(id: number, patch: { role?: Role; is_active?: boolean }): Promise<ManagedUser> {
-  const res = await apiFetch(`${API_BASE}/api/users/${id}`, {
-    method: "PATCH",
+export async function inviteViewer(email: string): Promise<InviteResult> {
+  const res = await apiFetch(`${API_BASE}/api/users/invite`, {
+    method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(patch),
+    body: JSON.stringify({ email }),
   })
   if (!res.ok) throw await toApiError(res)
   return res.json()
+}
+
+export async function revokeInvite(id: number) {
+  const res = await apiFetch(`${API_BASE}/api/users/invites/${id}`, { method: "DELETE" })
+  if (!res.ok) throw await toApiError(res)
+}
+
+export async function setViewerActive(id: number, isActive: boolean): Promise<ManagedUser> {
+  const res = await apiFetch(`${API_BASE}/api/users/${id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ is_active: isActive }),
+  })
+  if (!res.ok) throw await toApiError(res)
+  return res.json()
+}
+
+export async function removeViewer(id: number) {
+  const res = await apiFetch(`${API_BASE}/api/users/${id}`, { method: "DELETE" })
+  if (!res.ok) throw await toApiError(res)
 }

@@ -122,4 +122,5 @@ npm run dev:all
 | Cameras show as offline, events fail with 503 | The AI server is not running, or its token differs from the API's (both read `AI_SERVER_TOKEN`). |
 | *Too many attempts. Try again in N minutes.* | Login rate limit. Wait, or restart the API in development (limits are in memory). |
 | Start script warns *publishes Postgres on 0.0.0.0* | The container predates this setup. `docker rm -f factory-manager-db` (the data volume is kept) and start again. |
-| A new colleague cannot sign in after registering (production) | Their account waits for approval: an admin activates it on **Users**. |
+| A colleague has no way to sign up | Viewers join only by invitation: the admin invites them on **Members**. Registering creates a new, separate organization. |
+| An invitation link says it is invalid or expired | It was used, revoked or is older than `INVITE_TTL_HOURS`; the admin sends a new one on **Members**. |

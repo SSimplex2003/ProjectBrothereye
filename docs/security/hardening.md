@@ -96,7 +96,7 @@ Auth and user-management bodies are validated with [zod](https://zod.dev) in str
 | new password | 12 to 128 characters |
 | login password | 1 to 128 characters |
 | TOTP code | exactly 6 digits |
-| role | `admin`, `operator` or `viewer` |
+| role | `admin` or `viewer` |
 | unknown fields | rejected |
 
 Invalid input returns `422 { "error": "Validation failed", "errors": [{ "field", "message" }] }` and never

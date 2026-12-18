@@ -2,48 +2,58 @@
 
 Who can see and change what, the one file upload BrotherEye accepts, and why SQL injection does not apply.
 
-## Roles
+## Organizations and roles
 
-| Role | Read | Write (POST/PUT/PATCH/DELETE) | Users page |
-|---|---|---|---|
-| `viewer` | yes | no (`403 Your role does not allow this action`) | no |
-| `operator` | yes | yes | no |
-| `admin` | yes | yes | yes |
+Every account belongs to exactly one **organization**, and every row of data (cameras, stations, shifts,
+planning, cycle templates and steps, alerts, activity and cycle logs) carries the organization it belongs to
+(migration `007_organizations.sql`). Organizations never see each other's data.
 
-Roles are checked by the API on every request (`auth/middleware.js` → `requireWriteRole`, `requireRole`). The
-dashboard hides controls a role cannot use (for example the CSV import for viewers), but the API is the authority.
+| Role | Who | Read | Write (POST/PUT/PATCH/DELETE) | Members page |
+|---|---|---|---|---|
+| `admin` | the person who registered the organization; exactly one per organization | yes | yes | yes |
+| `viewer` | someone the admin invited by email | yes | only their own dashboard layout (`403 Your role does not allow this action` elsewhere) | no |
 
-## Camera ownership
+There is no other role and nobody can be promoted: a unique index allows one admin per organization. Roles and
+organization are checked by the API on every request (`auth/middleware.js` → `requireWriteRole`, `requireRole`).
+The dashboard hides the controls a viewer cannot use (add/edit/delete buttons, CSV import, alert status, the
+Members page), but the API is the authority.
 
-Each camera belongs to the account that added it (`cameras.owner_user_id`, migration `006_camera_owner.sql`).
-**Nobody else can see it - including admins.**
+## Organization isolation
 
-| Request | For the owner | For anyone else |
+Every data route filters by `req.user.organization_id`, which comes from the server-side session, never from the
+request (`backend/server.js`, `backend/streams.js`).
+
+| Request | Own organization | Another organization |
 |---|---|---|
-| `GET /api/cameras`, `GET /api/stream/cameras` | listed | not listed |
-| `GET/PUT/DELETE /api/cameras/:id`, `/api/stream/cameras/:id` | works | `404 Camera not found` |
-| `GET /api/stream/video/:id`, `/snapshot/:id`, `/rtsp/:id` | video | `404` |
-| `GET /api/stream/events`, `/events/:id` | the camera's events | filtered out / `404` |
-| `GET /api/stations`, `/api/stations/:id` | `camera_id`, `camera_name`, stream URL | those fields are `null` |
-| `POST/PUT /api/stations` with `camera_id` or `camera_stream_url` | allowed | `400 Unknown camera` |
+| `GET` lists (`/api/cameras`, `/api/stations`, `/api/shifts`, `/api/planning`, `/api/cycle-templates`, `/api/alerts`, `/api/workers`, `/api/activity`, `/api/summary`, `/api/stream/cameras`, `/api/stream/events`) | listed | not listed |
+| `GET/PUT/DELETE` on an id (`/api/cameras/:id`, `/api/stations/:id`, ...), video, snapshot, RTSP, events | works | `404`, exactly like an id that does not exist |
+| `station_id`, `shift_id`, `cycle_template_id`, `camera_id` in a request body | allowed | `400 Unknown <kind>` |
+| CSV import, alert recompute | only the organization's stations, shifts, plans and activity | never touched |
 
-Another user's camera answers exactly like a camera that does not exist, so camera names cannot be probed.
+Station and camera names are unique per organization, so two organizations can both have a "Station 1".
 
-- The camera's source URL (which may contain the camera's own username and password) is only ever returned to its
-  owner. Everyone, the owner included, watches video through `/api/stream/video/<name>`, never the source.
-- A station may only reference one of the caller's own cameras, and its stream URL must be a relay path
-  (`/api/stream/video/<name>` or `/api/stream/rtsp/<name>`). Migration 006 rewrites old stations that stored the AI
-  server's direct URL, and clears any other value.
-- Cameras that existed before accounts get the first administrator as owner (at migration time if an admin exists,
-  otherwise when the first account is created).
-- Deleting an account deletes that account's cameras (`ON DELETE CASCADE`).
+**Cameras.** The AI server knows each camera by `cameras.ai_id`: `o<organization>_<name>` for new cameras, the
+plain name for cameras that existed before organizations (so trained workflow files still match). The API maps
+`ai_id` back to the camera name in events, and database triggers stamp the organization onto rows the AI server
+writes, so the AI server needs no changes.
+
+- The camera's source URL (which may contain the camera's own username and password) is returned only to the
+  organization's admin. Viewers never get `source`, `stream_url` or the raw `/api/stream/rtsp/<name>` feed
+  (`403`). Everyone watches video through `/api/stream/video/<name>`; viewers may watch it read-only
+  (`VIEWERS_SEE_VIDEO` in `streams.js` turns that off).
+- A station may only reference one of its organization's cameras, and its stream URL must be a relay path
+  (`/api/stream/video/<name>` or `/api/stream/rtsp/<name>`).
+
+**Existing data.** On an existing database, migration 007 gives the oldest admin a new organization that keeps all
+existing data; every other existing account becomes the admin of its own empty organization, and operators become
+viewers. Rows without an organization (for example from seed SQL on a fresh install) are visible to nobody.
 
 Dashboard widgets are per user too: the API always uses the signed-in user's id and ignores any `user_id` the
 client sends.
 
 ## Uploads: CSV only
 
-The planning import (`POST /api/planning/import-csv`, operator or admin) is the **only** endpoint that accepts a
+The planning import (`POST /api/planning/import-csv`, admin only) is the **only** endpoint that accepts a
 file. Every other endpoint accepts `application/json` bodies only; anything else - XML, `multipart/form-data`,
 form posts, `text/plain`, `application/octet-stream` - is refused with `415` before a handler runs
 (`auth/index.js` → `contentTypeGuard`). There is no endpoint that accepts PHP, scripts, images or archives, and no

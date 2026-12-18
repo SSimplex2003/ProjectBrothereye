@@ -3,7 +3,8 @@
 Base URL: the HTTPS gateway, `https://localhost:8443` (or the address you published with `start-prod.ps1 -Lan`).
 The API itself listens on `127.0.0.1:3001` and is reached only through the gateway. Code:
 `frontend/backend/server.js` (data routes), `frontend/backend/streams.js` (cameras and video),
-`frontend/backend/csv-import.js` (CSV upload) and `frontend/backend/auth/routes.js` (auth and users).
+`frontend/backend/csv-import.js` (CSV upload) and `frontend/backend/auth/routes.js` (auth, invitations, members
+and organization).
 
 ## Conventions
 
@@ -17,8 +18,11 @@ The API itself listens on `127.0.0.1:3001` and is reached only through the gatew
 - **CSRF**: every `POST`, `PUT`, `PATCH` and `DELETE` needs `X-CSRF-Token`, otherwise `403 Invalid CSRF token`.
   Login and register use the pre-session token from `GET /api/auth/csrf`; everything else uses the session token
   from `/login` or `/me`. See [Sessions, cookies and CSRF](../security/sessions-and-cookies.md).
-- **Roles**: `GET` routes need any role. Non-`GET` data routes need `operator` or `admin`
-  (`403 Your role does not allow this action`). `/api/users` needs `admin`.
+- **Organization**: every data route works only on the signed-in user's organization. Another organization's ids
+  answer `404`, and its ids in a request body `400 Unknown <kind>`.
+- **Roles**: `GET` routes need any role. Non-`GET` data routes need `admin`
+  (`403 Your role does not allow this action`); the only exception is `/api/dashboard/widgets`, which is per user.
+  `/api/users` needs `admin`.
 - **Rate limits** return `429` with `Retry-After`; see [Rate limiting](../security/rate-limiting.md).
 - Every response has `X-Request-ID`.
 
@@ -26,10 +30,12 @@ The API itself listens on `127.0.0.1:3001` and is reached only through the gatew
 
 | Method | Path | Auth | Body | Success |
 |---|---|---|---|---|
-| GET | `/api/auth/config` | public | — | `200 { registration_open, first_user, approval_required, password_min_length, password_max_length }` |
+| GET | `/api/auth/config` | public | — | `200 { registration_open, password_min_length, password_max_length }` |
 | GET | `/api/auth/csrf` | public | — | `200 { csrf_token }`, sets the `__Host-be_csrf` cookie |
-| POST | `/api/auth/register` | public + pre-session CSRF | `{ email, password }` | `201 { email, role, pending_approval }` |
-| POST | `/api/auth/login` | public + pre-session CSRF | `{ email, password, totp_code? }` | `200 { user, csrf_token }`, sets the `__Host-be_sid` cookie |
+| POST | `/api/auth/register` | public + pre-session CSRF | `{ organization_name, email, password }` | `201 { user, csrf_token }`: new organization, signed in as its admin |
+| POST | `/api/auth/login` | public + pre-session CSRF | `{ email, password, account_type?, totp_code? }` | `200 { user, csrf_token }`, sets the `__Host-be_sid` cookie |
+| POST | `/api/auth/invite/inspect` | public + pre-session CSRF | `{ token }` | `200 { email, organization_name, expires_at }` |
+| POST | `/api/auth/invite/accept` | public + pre-session CSRF | `{ token, password }` | `201 { user, csrf_token }`: viewer created and signed in |
 | GET | `/api/auth/me` | session | — | `200 { user, csrf_token }` |
 | POST | `/api/auth/logout` | session + CSRF | — | `204`, clears the cookie |
 | POST | `/api/auth/logout-all` | session + CSRF | — | `204`, ends every session of the user |
@@ -38,21 +44,23 @@ The API itself listens on `127.0.0.1:3001` and is reached only through the gatew
 | POST | `/api/auth/mfa/enable` | session + CSRF | `{ code }` | `204` |
 | POST | `/api/auth/mfa/disable` | session + CSRF | `{ code }` | `204` |
 
-`user` is `{ id, email, role, mfa_enabled }`.
+`user` is `{ id, email, role, mfa_enabled, organization: { id, name } }`; `role` is `admin` or `viewer`, and
+`account_type` must match it.
 
 Error responses:
 
 | Route | Status | When |
 |---|---|---|
-| register | `403` | Registration closed (`ALLOW_REGISTRATION=false` and accounts exist) |
-| register | `409` | Email already registered |
+| register | `403` | Registration of new organizations closed (`ALLOW_REGISTRATION=false`) |
+| register, invite/accept | `409` | Email already registered |
+| invite/inspect, invite/accept | `400` | Unknown, used, revoked, expired or forged token: always `This invitation link is invalid or has expired` |
 | register, login | `422` | Invalid email, password length, code format or unknown field |
-| login | `401` | Any wrong credential, inactive (or not yet approved) account or bad code: always `Invalid email, password or authentication code` |
+| login | `401` | Any wrong credential, wrong `account_type`, inactive account or bad code: always `Invalid email, password or authentication code` |
 | password | `400` | Current password wrong |
 | mfa/enable, mfa/disable | `400` | Wrong code |
 | mfa/setup, mfa/enable | `409` | Two-factor already on |
 | mfa/disable | `409` | Two-factor not on |
-| login, register, password, mfa | `429` | Rate limited |
+| login, register, invite, password, mfa | `429` | Rate limited |
 
 ### Example: signing in with curl
 
@@ -70,14 +78,25 @@ curl -s $C -b jar.txt $B/api/cameras
 
 Writes from curl need the `csrf_token` returned by step 2 in `X-CSRF-Token`, and the `Origin` header.
 
-## Users — `/api/users` (admin)
+## Members — `/api/users` (admin, own organization only)
 
 | Method | Path | Body | Success |
 |---|---|---|---|
-| GET | `/api/users` | — | `200 [{ id, email, role, is_active, mfa_enabled, created_at, last_login_at }]` |
-| PATCH | `/api/users/:id` | `{ role?, is_active? }` | `200` updated user; that user's sessions are ended |
+| GET | `/api/users` | — | `200 { members: [{ id, email, role, is_active, mfa_enabled, created_at, last_login_at }], invitations: [{ id, email, created_at, expires_at }], mail_configured }` |
+| POST | `/api/users/invite` | `{ email }` | `201 { invitation, emailed, invite_url?, mail_error? }`; `invite_url` only when the mail was not sent |
+| DELETE | `/api/users/invites/:id` | — | `204`, the invitation is revoked |
+| PATCH | `/api/users/:id` | `{ is_active }` | `200` updated viewer; their sessions are ended |
+| DELETE | `/api/users/:id` | — | `204`, viewer, their sessions and dashboard layout removed |
 
-`PATCH` on your own id returns `400`. Unknown id: `404`.
+Only viewers of your own organization can be changed: your own id returns `400`; an admin, an unknown id or
+another organization's user returns `404`. Inviting someone who is already a member returns `409`.
+
+## Organization — `/api/organization`
+
+| Method | Path | Auth | Body | Success |
+|---|---|---|---|---|
+| GET | `/api/organization` | any member | — | `200 { id, name, created_at, member_count }` |
+| PATCH | `/api/organization` | admin + CSRF | `{ name }` (2–120 characters) | `200` the organization |
 
 ## Health
 
@@ -87,11 +106,12 @@ Writes from curl need the `csrf_token` returned by step 2 in `X-CSRF-Token`, and
 
 ## Data routes
 
-All need a session. Rows marked *write* need `operator` or `admin` and the CSRF token.
+All need a session and work only on the caller's organization. Rows marked *write* need `admin` and the CSRF
+token.
 
 | Area | Routes |
 |---|---|
-| Cameras (own only) | `GET /api/cameras`, `GET /api/cameras/:id`; *write*: `POST /api/cameras`, `PUT /api/cameras/:id`, `DELETE /api/cameras/:id`. See [Camera and video routes](#camera-and-video-routes--apistream). |
+| Cameras | `GET /api/cameras`, `GET /api/cameras/:id`; *write*: `POST /api/cameras`, `PUT /api/cameras/:id`, `DELETE /api/cameras/:id`. See [Camera and video routes](#camera-and-video-routes--apistream). |
 | Workers and activity | `GET /api/workers`, `GET /api/workers/current`, `GET /api/activity?worker_name=&date=` (or `start_date`/`end_date`), `GET /api/summary?date=` (or `start_date`/`end_date`) |
 | Stations | `GET /api/stations`, `GET /api/stations/:id` (camera fields are `null` unless the camera is yours); *write*: `POST /api/stations`, `PUT /api/stations/:id`, `DELETE /api/stations/:id` |
 | Shifts | `GET /api/shifts`; *write*: `POST /api/shifts`, `PUT /api/shifts/:id`, `DELETE /api/shifts/:id` |

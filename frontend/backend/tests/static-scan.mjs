@@ -76,7 +76,7 @@ check("no browser source maps", /productionBrowserSourceMaps:\s*false/.test(next
 // ---------------------------------------------------------------------------
 const apiFiles = [path.join(FRONTEND, "backend", "server.js"), path.join(FRONTEND, "backend", "streams.js"), ...walk(path.join(FRONTEND, "backend", "auth"), [".js"])]
 const SQL_WORDS = /\b(SELECT|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|WHERE|ORDER\s+BY|VALUES|LIMIT)\b/i
-const ALLOWED_INTERPOLATION = new Set(["COLS"]) // fixed column list constant in streams.js
+const ALLOWED_INTERPOLATION = new Set(["COLS", "MEMBER_COLS"]) // fixed column-list constants (streams.js, auth/routes.js)
 const sqlProblems = []
 for (const f of apiFiles) {
   const src = read(f)

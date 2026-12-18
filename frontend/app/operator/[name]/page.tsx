@@ -7,6 +7,8 @@ import { ArrowLeft, RefreshCw, AlertTriangle, User, Clock, Activity, Calendar, B
 import Link from "next/link"
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, Legend } from "recharts"
 import { PageHeader } from "@/components/page-header"
+import { useAuth } from "@/components/auth-provider"
+import { canEdit } from "@/lib/auth-client"
 import { StatusBadge } from "@/components/status-badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -45,6 +47,9 @@ export default function OperatorDetailPage({ params }: { params: Promise<{ name:
   const { name } = use(params)
   const workerName = decodeURIComponent(name)
   const router = useRouter()
+  const { user } = useAuth()
+  // Viewers read; only the organization's administrator changes anything.
+  const editable = canEdit(user)
   const today = new Date().toISOString().split("T")[0]
 
   const [, setTick] = useState(0)
@@ -64,20 +69,20 @@ export default function OperatorDetailPage({ params }: { params: Promise<{ name:
 
   // Fetch today's planning to get operator schedule
   const { data: planning } = useSWR(`planning-${today}`, () => fetchPlanning(today))
-  
+
   // Fetch shifts
   const { data: shifts } = useSWR("shifts", fetchShifts)
-  
+
   // Fetch stations for linking
   const { data: stations } = useSWR("stations", fetchStations)
-  
+
   // Fetch alerts for this operator
   const { data: allAlerts, mutate: mutateAlerts } = useSWR(
     `alerts-${today}`,
     () => fetchAlerts(today),
     { refreshInterval: 30000 }
   )
-  
+
   // Filter planning entries for this operator
   const operatorSchedule = useMemo(() => {
     if (!planning || !shifts) return []
@@ -94,13 +99,13 @@ export default function OperatorDetailPage({ params }: { params: Promise<{ name:
         return startA.localeCompare(startB)
       })
   }, [planning, shifts, stations, workerName])
-  
+
   // Get current shift
   const currentShiftId = useMemo(() => {
     if (!shifts) return null
     const now = new Date()
     const currentTime = now.toTimeString().slice(0, 5)
-    
+
     for (const shift of shifts) {
       const start = shift.start_time.slice(0, 5)
       const end = shift.end_time.slice(0, 5)
@@ -110,7 +115,7 @@ export default function OperatorDetailPage({ params }: { params: Promise<{ name:
     }
     return null
   }, [shifts])
-  
+
   // Filter alerts for this operator
   const operatorAlerts = useMemo(() => {
     return allAlerts?.filter(a => a.worker_name === workerName && a.status === "Open") || []
@@ -132,23 +137,23 @@ export default function OperatorDetailPage({ params }: { params: Promise<{ name:
   // If they've been on break/idle for more than 2 hours continuously, stop tallying
   const isOperatorOutForDay = useMemo(() => {
     if (!todayActivity || todayActivity.length === 0) return false
-    
+
     // Sort by start_time descending to get most recent first
     const sorted = [...todayActivity].sort(
       (a, b) => new Date(b.start_time).getTime() - new Date(a.start_time).getTime()
     )
-    
+
     // Check the most recent activity
     const latest = sorted[0]
     const activityType = latest.activity_type.toLowerCase()
-    const isNonWorking = activityType.includes('break') || 
-                         activityType.includes('idle') || 
+    const isNonWorking = activityType.includes('break') ||
+                         activityType.includes('idle') ||
                          activityType.includes('away') ||
                          activityType.includes('offline') ||
                          activityType.includes('lunch')
-    
+
     if (!isNonWorking) return false
-    
+
     // Calculate how long they've been in this non-working state
     let durationSeconds = 0
     if (latest.start_time && latest.end_time) {
@@ -160,7 +165,7 @@ export default function OperatorDetailPage({ params }: { params: Promise<{ name:
       const start = new Date(latest.start_time).getTime()
       durationSeconds = Math.floor((Date.now() - start) / 1000)
     }
-    
+
     // More than 2 hours = 7200 seconds
     return durationSeconds > 7200
   }, [todayActivity])
@@ -175,8 +180,8 @@ export default function OperatorDetailPage({ params }: { params: Promise<{ name:
       for (const log of todayActivity) {
         const type = log.activity_type || "Other"
         const activityLower = type.toLowerCase()
-        const isNonWorking = activityLower.includes('break') || 
-                             activityLower.includes('idle') || 
+        const isNonWorking = activityLower.includes('break') ||
+                             activityLower.includes('idle') ||
                              activityLower.includes('away') ||
                              activityLower.includes('offline') ||
                              activityLower.includes('lunch')
@@ -208,8 +213,8 @@ export default function OperatorDetailPage({ params }: { params: Promise<{ name:
     if (worker && worker.session_start_time && !isOperatorOutForDay) {
       const currentActivity = worker.current_activity || "Working"
       const activityLower = currentActivity.toLowerCase()
-      const isNonWorking = activityLower.includes('break') || 
-                           activityLower.includes('idle') || 
+      const isNonWorking = activityLower.includes('break') ||
+                           activityLower.includes('idle') ||
                            activityLower.includes('away') ||
                            activityLower.includes('offline') ||
                            activityLower.includes('lunch')
@@ -506,12 +511,12 @@ export default function OperatorDetailPage({ params }: { params: Promise<{ name:
                     {operatorSchedule.map((schedule, idx) => {
                       const isCurrentShift = schedule.shift_id === currentShiftId
                       return (
-                        <div 
+                        <div
                           key={idx}
                           className={`
                             flex items-center justify-between p-3 rounded-lg border
-                            ${isCurrentShift 
-                              ? "border-primary bg-primary/5" 
+                            ${isCurrentShift
+                              ? "border-primary bg-primary/5"
                               : "border-border bg-muted/30"
                             }
                           `}
@@ -560,7 +565,7 @@ export default function OperatorDetailPage({ params }: { params: Promise<{ name:
                   Active Alerts
                 </CardTitle>
                 <CardDescription>
-                  {operatorAlerts.length > 0 
+                  {operatorAlerts.length > 0
                     ? `${operatorAlerts.length} open alerts for this operator`
                     : "No active alerts"
                   }
@@ -570,12 +575,12 @@ export default function OperatorDetailPage({ params }: { params: Promise<{ name:
                 {operatorAlerts.length > 0 ? (
                   <div className="space-y-3">
                     {operatorAlerts.map(alert => (
-                      <div 
+                      <div
                         key={alert.id}
                         className={`
                           flex items-center justify-between p-3 rounded-lg border
-                          ${alert.severity === "Error" 
-                            ? "border-destructive/50 bg-destructive/10" 
+                          ${alert.severity === "Error"
+                            ? "border-destructive/50 bg-destructive/10"
                             : alert.severity === "Warning"
                               ? "border-status-break/50 bg-status-break/10"
                               : "border-status-idle/50 bg-status-idle/10"
@@ -598,9 +603,10 @@ export default function OperatorDetailPage({ params }: { params: Promise<{ name:
                             </p>
                           </div>
                         </div>
-                        <Button 
-                          size="sm" 
-                          variant="outline" 
+                        {editable && (
+                        <Button
+                          size="sm"
+                          variant="outline"
                           className="h-7 text-xs bg-transparent"
                           onClick={async () => {
                             await updateAlertStatus(alert.id, "Acknowledged")
@@ -609,6 +615,7 @@ export default function OperatorDetailPage({ params }: { params: Promise<{ name:
                         >
                           Ack
                         </Button>
+                        )}
                       </div>
                     ))}
                   </div>

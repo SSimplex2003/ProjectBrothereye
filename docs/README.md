@@ -11,7 +11,7 @@ Start with **Getting started** if you are running BrotherEye for the first time.
 | | [AI pipeline](architecture/ai-pipeline.md) | Detection layers, fusion rule, cycle and workflow tracking |
 | `security/` | [Security overview](security/README.md) | What is reachable, threat model, known limitations, production checklist |
 | | [Network and TLS](security/network-and-tls.md) | The HTTPS gateway, loopback-only services, certificates, firewall |
-| | [Authentication](security/authentication.md) | Accounts, roles, registration and approval, login, password hashing, two-factor |
+| | [Authentication](security/authentication.md) | Organizations, roles, registration, invitations, login, password hashing, two-factor |
 | | [Sessions, cookies and CSRF](security/sessions-and-cookies.md) | Session lifetime, cookie flags, CSRF tokens, same-origin guard, cookie policy |
 | | [Access control and data](security/access-control.md) | Camera ownership, roles, the CSV-only upload, SQL injection, hidden assets |
 | | [Rate limiting](security/rate-limiting.md) | Limits per route, keys, 429 responses |
@@ -21,4 +21,4 @@ Start with **Getting started** if you are running BrotherEye for the first time.
 | `ai/` | [Training guide](ai/training.md) | Building the dataset and training the tool and action classifiers |
 | `integrations/` | [Cameras](integrations/cameras.md) | USB, RTSP and HTTP sources, RTSP URL patterns, ownership |
 | | [n8n](integrations/n8n.md) | Optional webhook forwarding of activity events |
-| `development/` | [Testing](development/testing.md), [Organizations (work in progress)](development/organizations-wip.md) | Security suite, attack suite (SQLi, XSS, account switching, IDOR), static scan, AI server auth test, model evaluation |
+| `development/` | [Testing](development/testing.md), [Organizations](development/organizations.md) | Security suite, attack suite (SQLi, XSS, account switching, IDOR), static scan, AI server auth test, model evaluation |

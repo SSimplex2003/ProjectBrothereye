@@ -1,12 +1,21 @@
-// backend/streams.js - everything that touches camera video, scoped to the camera's owner.
+// backend/streams.js - everything that touches camera video, scoped to the caller's organization.
 //
 // The browser never talks to the AI server (it listens on 127.0.0.1 and wants a
 // shared token) or to a camera. It asks this router, which:
-//   1. checks the signed-in user owns the camera (cameras.owner_user_id),
+//   1. checks the camera belongs to the signed-in user's organization,
 //   2. then relays the AI server's API / MJPEG stream, adding X-BrotherEye-Token,
 //      or transcodes the camera's own RTSP feed with ffmpeg.
-// A camera that belongs to someone else answers 404, exactly like one that does
-// not exist, so names of other users' cameras cannot be probed.
+// A camera of another organization answers 404, exactly like one that does not
+// exist, so names of other organizations' cameras cannot be probed.
+//
+// Cameras are known to the browser by their name, which is unique only inside an
+// organization; the AI server knows them by cameras.ai_id, which is unique
+// across organizations ("o<org>_<name>" for new cameras). This router
+// translates between the two in both directions.
+//
+// Viewers may watch the AI-annotated video, read-only. They never receive a
+// camera's source URL (it may carry the camera's credentials) or its raw RTSP
+// feed. To take video away from viewers entirely, set VIEWERS_SEE_VIDEO = false.
 
 import http from "node:http"
 import https from "node:https"
@@ -40,6 +49,8 @@ const cameraCreate = z
     zone: z.tuple([z.number(), z.number(), z.number(), z.number()]).optional(),
   })
   .strict()
+
+const VIEWERS_SEE_VIDEO = true
 
 const cameraUpdate = z
   .object({
@@ -96,15 +107,18 @@ function aiPipe(path, res) {
   res.on("close", () => upstream.destroy())
 }
 
+/** The AI server's id for a new camera: unique across organizations. */
+export const aiIdFor = (org, name) => `o${org}_${name}`
+
 const offline = () => ({ connected: false, fps: 0, error: null, started_at: null })
 
-function toStreamCamera(db, status) {
+function toStreamCamera(db, status, user) {
   const s = status || offline()
   return {
     id: db.name,
     label: db.name,
-    // The raw source may carry camera credentials: only its owner ever receives it.
-    source: db.stream_url,
+    // The raw source may carry camera credentials: only the administrator receives it.
+    ...(user?.role === "admin" ? { source: db.stream_url } : {}),
     location: db.location,
     connected: Boolean(s.connected),
     fps: s.fps ?? 0,
@@ -116,7 +130,7 @@ function toStreamCamera(db, status) {
 
 function aiRegistration(db, zone) {
   const source = /^[0-9]$/.test(db.stream_url) ? Number(db.stream_url) : db.stream_url
-  return { id: db.name, source, label: db.name, ...(zone ? { zone } : {}) }
+  return { id: db.ai_id, source, label: db.name, ...(zone ? { zone } : {}) }
 }
 
 // ---------------------------------------------------------------------------
@@ -126,25 +140,35 @@ function aiRegistration(db, zone) {
 export function createStreamRouter({ pool, logDbError }) {
   const router = express.Router()
 
-  const COLS = "id, name, location, stream_url, mode, notes, created_at"
-  const owned = (userId) =>
-    pool.query(`SELECT ${COLS} FROM cameras WHERE owner_user_id = $1 ORDER BY name`, [userId]).then((r) => r.rows)
-  const ownedOne = (userId, name) =>
+  const COLS = "id, name, ai_id, location, stream_url, mode, notes, created_at"
+  const orgCameras = (org) =>
+    pool.query(`SELECT ${COLS} FROM cameras WHERE organization_id = $1 ORDER BY name`, [org]).then((r) => r.rows)
+  const orgCamera = (org, name) =>
     pool
-      .query(`SELECT ${COLS} FROM cameras WHERE owner_user_id = $1 AND name = $2`, [userId, name])
+      .query(`SELECT ${COLS} FROM cameras WHERE organization_id = $1 AND name = $2`, [org, name])
       .then((r) => r.rows[0] || null)
 
-  /** Loads :id as one of the caller's cameras, or answers 404. */
-  async function loadOwned(req, res) {
+  /** Loads :id (a camera name) as one of the organization's cameras, or answers 404. */
+  async function loadCamera(req, res) {
     const name = String(req.params.id || "")
     if (!CAMERA_NAME.test(name)) {
       res.status(404).json({ error: "Camera not found" })
       return null
     }
-    const cam = await ownedOne(req.user.id, name)
+    const cam = await orgCamera(req.user.organization_id, name)
     if (!cam) res.status(404).json({ error: "Camera not found" })
     return cam
   }
+
+  /** Video for viewers can be switched off in one place (VIEWERS_SEE_VIDEO). */
+  function videoAllowed(req, res) {
+    if (req.user.role === "admin" || VIEWERS_SEE_VIDEO) return true
+    res.status(403).json({ error: "Only your organization's administrator can watch camera video" })
+    return false
+  }
+
+  /** AI events carry the AI camera id; the browser knows the camera by name. */
+  const toBrowserEvent = (byAiId) => (e) => ({ ...e, camera_id: byAiId.get(e.camera_id) })
 
   const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next)
 
@@ -153,18 +177,18 @@ export function createStreamRouter({ pool, logDbError }) {
   router.get(
     "/cameras",
     wrap(async (req, res) => {
-      const cams = await owned(req.user.id)
+      const cams = await orgCameras(req.user.organization_id)
       const ai = await aiJson("GET", "/api/cameras", null, 3000)
       const status = new Map((ai.ok ? ai.data.cameras || [] : []).map((c) => [c.id, c]))
       const out = []
       for (const cam of cams) {
-        let s = status.get(cam.name)
+        let s = status.get(cam.ai_id)
         if (ai.ok && !s) {
           // Known to the database but not running on the AI server: start it.
           const reg = await aiJson("POST", "/api/cameras", aiRegistration(cam), 5000)
           s = reg.ok ? reg.data.camera : undefined
         }
-        out.push(toStreamCamera(cam, s))
+        out.push(toStreamCamera(cam, s, req.user))
       }
       res.json({ cameras: out, ai_server: ai.ok ? "online" : "offline" })
     }),
@@ -176,12 +200,13 @@ export function createStreamRouter({ pool, logDbError }) {
       const parsed = cameraCreate.safeParse(req.body)
       if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid camera" })
       const { id, source, label, zone } = parsed.data
+      const org = req.user.organization_id
       let cam
       try {
         const r = await pool.query(
-          `INSERT INTO cameras (name, location, stream_url, mode, notes, owner_user_id)
-           VALUES ($1, $2, $3, 'mjpeg', NULL, $4) RETURNING ${COLS}`,
-          [id, label || null, String(source), req.user.id],
+          `INSERT INTO cameras (name, location, stream_url, mode, notes, owner_user_id, organization_id, ai_id)
+           VALUES ($1, $2, $3, 'mjpeg', NULL, $4, $5, $6) RETURNING ${COLS}`,
+          [id, label || null, String(source), req.user.id, org, aiIdFor(org, id)],
         )
         cam = r.rows[0]
       } catch (e) {
@@ -189,24 +214,24 @@ export function createStreamRouter({ pool, logDbError }) {
         throw e
       }
       const reg = await aiJson("POST", "/api/cameras", aiRegistration(cam, zone), 5000)
-      res.status(201).json({ camera: toStreamCamera(cam, reg.ok ? reg.data.camera : undefined) })
+      res.status(201).json({ camera: toStreamCamera(cam, reg.ok ? reg.data.camera : undefined, req.user) })
     }),
   )
 
   router.get(
     "/cameras/:id",
     wrap(async (req, res) => {
-      const cam = await loadOwned(req, res)
+      const cam = await loadCamera(req, res)
       if (!cam) return
-      const ai = await aiJson("GET", `/api/cameras/${encodeURIComponent(cam.name)}`, null, 3000)
-      res.json({ camera: toStreamCamera(cam, ai.ok ? ai.data.camera : undefined) })
+      const ai = await aiJson("GET", `/api/cameras/${encodeURIComponent(cam.ai_id)}`, null, 3000)
+      res.json({ camera: toStreamCamera(cam, ai.ok ? ai.data.camera : undefined, req.user) })
     }),
   )
 
   router.put(
     "/cameras/:id",
     wrap(async (req, res) => {
-      const cam = await loadOwned(req, res)
+      const cam = await loadCamera(req, res)
       if (!cam) return
       const parsed = cameraUpdate.safeParse(req.body)
       if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid camera" })
@@ -217,7 +242,7 @@ export function createStreamRouter({ pool, logDbError }) {
           `UPDATE cameras SET name = COALESCE($1, name), stream_url = COALESCE($2, stream_url),
                   location = CASE WHEN $3::boolean THEN $4 ELSE location END,
                   notes = CASE WHEN $5::boolean THEN $6 ELSE notes END
-            WHERE id = $7 AND owner_user_id = $8 RETURNING ${COLS}`,
+            WHERE id = $7 AND organization_id = $8 RETURNING ${COLS}`,
           [
             u.label ?? null,
             u.source !== undefined ? String(u.source) : null,
@@ -226,7 +251,7 @@ export function createStreamRouter({ pool, logDbError }) {
             u.notes !== undefined,
             u.notes ?? null,
             cam.id,
-            req.user.id,
+            req.user.organization_id,
           ],
         )
         updated = r.rows[0]
@@ -234,50 +259,52 @@ export function createStreamRouter({ pool, logDbError }) {
         if (e.code === "23505") return res.status(409).json({ error: "Camera ID already exists" })
         throw e
       }
-      // Restart on the AI server with the new settings.
-      await aiJson("DELETE", `/api/cameras/${encodeURIComponent(cam.name)}`, null, 3000)
+      // Restart on the AI server with the new settings (its id, ai_id, never changes).
+      await aiJson("DELETE", `/api/cameras/${encodeURIComponent(cam.ai_id)}`, null, 3000)
       await aiJson("POST", "/api/cameras", aiRegistration(updated), 5000)
-      res.json({ camera: toStreamCamera(updated) })
+      res.json({ camera: toStreamCamera(updated, undefined, req.user) })
     }),
   )
 
   router.delete(
     "/cameras/:id",
     wrap(async (req, res) => {
-      const cam = await loadOwned(req, res)
+      const cam = await loadCamera(req, res)
       if (!cam) return
-      await pool.query("DELETE FROM cameras WHERE id = $1 AND owner_user_id = $2", [cam.id, req.user.id])
-      await aiJson("DELETE", `/api/cameras/${encodeURIComponent(cam.name)}`, null, 3000)
+      await pool.query("DELETE FROM cameras WHERE id = $1 AND organization_id = $2", [cam.id, req.user.organization_id])
+      await aiJson("DELETE", `/api/cameras/${encodeURIComponent(cam.ai_id)}`, null, 3000)
       res.json({ removed: cam.name })
     }),
   )
 
   // ---- video -----------------------------------------------------------------
 
-  // AI-annotated MJPEG stream / latest JPEG for one of the caller's cameras.
+  // AI-annotated MJPEG stream / latest JPEG for one of the organization's cameras.
   router.get(
     "/video/:id",
     wrap(async (req, res) => {
-      const cam = await loadOwned(req, res)
-      if (cam) aiPipe(`/stream/${encodeURIComponent(cam.name)}`, res)
+      const cam = await loadCamera(req, res)
+      if (cam && videoAllowed(req, res)) aiPipe(`/stream/${encodeURIComponent(cam.ai_id)}`, res)
     }),
   )
 
   router.get(
     "/snapshot/:id",
     wrap(async (req, res) => {
-      const cam = await loadOwned(req, res)
-      if (cam) aiPipe(`/snapshot/${encodeURIComponent(cam.name)}`, res)
+      const cam = await loadCamera(req, res)
+      if (cam && videoAllowed(req, res)) aiPipe(`/snapshot/${encodeURIComponent(cam.ai_id)}`, res)
     }),
   )
 
   // Raw camera feed (no AI) for an RTSP camera, transcoded to MJPEG with ffmpeg.
   // The URL comes from the database, never from the request: no SSRF, no local files.
+  // Administrator only: viewers watch the AI-annotated stream above.
   router.get(
     "/rtsp/:id",
     wrap(async (req, res) => {
-      const cam = await loadOwned(req, res)
+      const cam = await loadCamera(req, res)
       if (!cam) return
+      if (req.user.role !== "admin") return res.status(403).json({ error: "Only your organization's administrator can open the raw camera feed" })
       if (!SOURCE.test(cam.stream_url)) return res.status(400).json({ error: "Camera has no network stream URL" })
 
       res.setHeader("Content-Type", "multipart/x-mixed-replace; boundary=ffmpeg")
@@ -302,31 +329,32 @@ export function createStreamRouter({ pool, logDbError }) {
   router.get(
     "/events",
     wrap(async (req, res) => {
-      const mine = new Set((await owned(req.user.id)).map((c) => c.name))
+      const byAiId = new Map((await orgCameras(req.user.organization_id)).map((c) => [c.ai_id, c.name]))
       const ai = await aiJson("GET", "/api/events", null, 4000)
       if (!ai.ok) return res.status(503).json({ error: "AI server unavailable", events: [] })
-      res.json({ events: (ai.data.events || []).filter((e) => mine.has(e.camera_id)) })
+      res.json({ events: (ai.data.events || []).filter((e) => byAiId.has(e.camera_id)).map(toBrowserEvent(byAiId)) })
     }),
   )
 
   router.get(
     "/events/:id",
     wrap(async (req, res) => {
-      const cam = await loadOwned(req, res)
+      const cam = await loadCamera(req, res)
       if (!cam) return
-      const ai = await aiJson("GET", `/api/events/${encodeURIComponent(cam.name)}`, null, 4000)
+      const ai = await aiJson("GET", `/api/events/${encodeURIComponent(cam.ai_id)}`, null, 4000)
       if (!ai.ok) return res.status(503).json({ error: "AI server unavailable", events: [] })
-      res.json({ camera_id: cam.name, events: ai.data.events || [] })
+      const byAiId = new Map([[cam.ai_id, cam.name]])
+      res.json({ camera_id: cam.name, events: (ai.data.events || []).map(toBrowserEvent(byAiId)) })
     }),
   )
 
   router.get(
     "/health",
     wrap(async (req, res) => {
-      const mine = await owned(req.user.id)
+      const mine = await orgCameras(req.user.organization_id)
       const ai = await aiJson("GET", "/api/cameras", null, 4000)
       if (!ai.ok) return res.json({ status: "offline", cameras_total: mine.length, cameras_connected: 0 })
-      const names = new Set(mine.map((c) => c.name))
+      const names = new Set(mine.map((c) => c.ai_id))
       const connected = (ai.data.cameras || []).filter((c) => names.has(c.id) && c.connected).length
       res.json({ status: "ok", cameras_total: mine.length, cameras_connected: connected })
     }),

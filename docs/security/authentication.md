@@ -2,48 +2,65 @@
 
 Code: `frontend/backend/auth/` (server) and `frontend/lib/auth-client.ts`, `frontend/app/login/` (browser).
 
-## Accounts and roles
+## Organizations, accounts and roles
 
-Each account has an email (case-insensitive, stored lower-case), a password hash, a role and an active flag.
-Table `users`, created by `frontend/scripts/005_auth.sql`.
+Each account has an email (case-insensitive, stored lower-case), a password hash, a role, an active flag and an
+organization. Tables `organizations`, `users` and `invitations` (migrations `005_auth.sql`, `007_organizations.sql`).
 
 | Role | Can do |
 |---|---|
-| `viewer` | Read everything: dashboard, live operators, alerts, stations, cameras, planning, history. |
-| `operator` | Everything a viewer can, plus create, edit and delete (any non-`GET` request on the data API). |
-| `admin` | Everything an operator can, plus the **Users** page: change roles, activate or deactivate accounts. |
+| `admin` | Registered the organization; exactly one per organization. Adds and edits cameras, stations, shifts, planning, cycle templates and alerts; invites, deactivates and removes viewers on **Members**; renames the organization on **Account**. |
+| `viewer` | Joined through an invitation. Reads the organization's dashboard, stations, cameras (video only), planning, alerts and history; can change only their own dashboard layout, password and two-factor. |
 
-Enforcement is on the server (`requireWriteRole`, `requireRole("admin")` in `auth/middleware.js`).
-The UI hides the Users page from non-admins, but does not hide edit buttons from viewers; their writes get
-`403 Your role does not allow this action`.
+Enforcement is on the server (`requireWriteRole`, `requireRole("admin")` in `auth/middleware.js`); the UI also
+hides write controls from viewers. Organizations never see each other's data; see
+[Access control](access-control.md#organization-isolation).
 
-Admins cannot change their own role or deactivate themselves, so the last admin cannot lock everyone out by
-accident. Any role or status change deletes the target user's sessions, so it takes effect immediately.
+Nobody can be promoted to admin, and the admin cannot deactivate or remove themselves. Deactivating or removing a
+viewer deletes their sessions, so it takes effect immediately.
 
-## Registration
+## Registration (new organization)
 
-`POST /api/auth/register` with `{ email, password }`.
+`POST /api/auth/register` with `{ organization_name, email, password }`.
 
-- **The first account ever created becomes `admin`.** Every later account starts as `viewer`. Create the admin
-  account right after installation: until then, whoever registers first gets admin.
-- The first account also adopts every camera that existed before accounts did (see
-  [Camera ownership](access-control.md#camera-ownership)).
-- Registration is open while `ALLOW_REGISTRATION=true` (default). With `false`, only the very first account
-  can be created. There is no invite flow, so: let people register while it is open, approve and promote them on
-  the Users page, then set `ALLOW_REGISTRATION=false` and restart the API.
-- **Approval** (`REGISTRATION_REQUIRES_APPROVAL`, on by default in production): accounts after the first start
-  deactivated. The response says `pending_approval: true`, the sign-in page tells the person to wait, and signing
-  in fails with the usual generic error until an admin switches the account on (Users → Active). Without approval,
-  anyone who can reach the sign-in page could create a viewer account and read the shared station and planning data.
+- In one transaction it creates the organization and its admin account, then signs the admin in
+  (`201 { user, csrf_token }`).
+- This is the only way to create an admin. Registering never joins an existing organization.
+- Registration is open while `ALLOW_REGISTRATION=true` (default). With `false`, no new organizations can be
+  created (`403`); existing organizations keep inviting viewers.
 - Password policy: **12 to 128 characters**, no composition rules (NIST SP 800-63B). The form suggests a passphrase.
-- Unknown fields are rejected (`422`), so a client cannot send `role: "admin"`.
+- Unknown fields are rejected (`422`), so a client cannot send `role` or `organization_id`.
 - An existing email returns `409`. This reveals that the account exists; see
   [Known limitations](README.md#known-limitations).
 - Rate limited to 10 attempts per IP per hour.
 
+## Invitations (viewers)
+
+Viewers join **only** through a single-use invitation sent by their organization's admin.
+
+1. The admin enters an email on **Members** (`POST /api/users/invite`). Any earlier pending invitation for that
+   email in the organization is revoked. The token is 256 random bits and only its SHA-256 is stored.
+2. The link is `<APP_URL or the gateway origin>/invite#token=<token>`. The token sits in the URL fragment, so it is
+   never sent to a server in a request line, never logged and never leaks through `Referer`.
+3. With SMTP configured (`SMTP_*`, STARTTLS required, TLS 1.3 by default) the link is emailed and never shown or
+   logged. Without SMTP nothing is sent and the admin is shown the link once, to pass on themselves.
+4. The invitee opens the link. `/invite` reads the token from the fragment, removes it from the address bar,
+   shows the organization and email (`POST /api/auth/invite/inspect`), and asks for a password.
+   `POST /api/auth/invite/accept` creates the viewer and signs them in.
+
+- A token works once: accepting marks it used in one atomic `UPDATE ... WHERE accepted_at IS NULL AND
+  revoked_at IS NULL AND expires_at > NOW()`.
+- Tokens expire after `INVITE_TTL_HOURS` (default 72). The admin can revoke a pending invitation.
+- An email that already has an account cannot accept (`409`); every other failure (unknown, used, revoked,
+  expired or forged token) is the same `400 This invitation link is invalid or has expired`.
+- Inspect and accept need the pre-session CSRF token. Failed attempts are rate limited per IP; each admin may send
+  20 invitations per hour.
+
 ## Login
 
-`POST /api/auth/login` with `{ email, password, totp_code? }`. Steps, in order:
+`POST /api/auth/login` with `{ email, password, account_type?, totp_code? }`. The sign-in page has two tabs,
+*Organization admin* and *Viewer*, and sends `account_type` (`admin` or `viewer`); a mismatch fails with the same
+generic error as a wrong password. Steps, in order:
 
 1. **Pre-session CSRF check**: the `X-CSRF-Token` header must equal the `be_csrf` cookie issued by
    `GET /api/auth/csrf` ([details](sessions-and-cookies.md#csrf-protection)).
@@ -123,17 +140,19 @@ with database access (`psql` into `factory_manager`):
 UPDATE users SET totp_enabled = FALSE, totp_secret_enc = NULL, totp_last_step = NULL
  WHERE email = 'user@example.com';
 
--- Forgotten password: remove the account so the person can register again.
--- They come back as a viewer; an admin re-assigns the role on the Users page.
-DELETE FROM users WHERE email = 'user@example.com';
+-- Forgotten password (viewer): remove the account; the admin then invites them again from Members.
+DELETE FROM users WHERE email = 'user@example.com' AND role = 'viewer';
 ```
 
-Deleting a user also deletes their sessions (`ON DELETE CASCADE`). If registration is closed, set
-`ALLOW_REGISTRATION=true` temporarily.
+Deleting a user also deletes their sessions (`ON DELETE CASCADE`). An admin who forgot their password cannot be
+re-created by registering (that makes a new, empty organization): reset the hash instead, for example by
+registering a throwaway organization with the new password, copying its `password_hash` onto the admin's row, and
+deleting the throwaway organization.
 
 ## Audit events
 
 Every authentication step is logged as one JSON line on the backend's stdout: `register`, `login`, `logout`,
-`logout_all`, `password_change`, `mfa_setup`, `mfa_enable`, `mfa_disable`, `user_update`, `access_denied`,
+`logout_all`, `password_change`, `mfa_setup`, `mfa_enable`, `mfa_disable`, `invite_create`, `invite_revoke`,
+`invite_token`, `invite_accept`, `user_update`, `user_remove`, `organization_rename`, `access_denied`,
 `csrf_rejected`, `cross_site_blocked`, `rate_limited`, `sensitive_action`. See
 [Hardening → Audit log](hardening.md#audit-log).

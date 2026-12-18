@@ -1,5 +1,11 @@
-// auth/routes.js - /api/auth/* (login, registration, session, password, 2FA)
-// and /api/users/* (admin user management).
+// auth/routes.js - /api/auth/* (registration, login, invitations, session,
+// password, 2FA), /api/users/* (the administrator's member and invitation
+// management) and /api/organization.
+//
+// Model: registering creates a new, empty organization whose registrant is its
+// one and only administrator. Everybody else joins an organization as a
+// read-only viewer, and only through a single-use invitation link the
+// administrator sends by email.
 
 import express from "express"
 import { z } from "zod"
@@ -15,10 +21,12 @@ import {
   needsRehash,
   randomToken,
   safeEqual,
+  sha256Hex,
   verifyPassword,
   verifyTotp,
 } from "./crypto.js"
-import { requireAuth, requireCsrf, requireRole } from "./middleware.js"
+import { mailConfigured, sendInvite } from "./mailer.js"
+import { gatewayOrigin, requireAuth, requireCsrf, requireRole } from "./middleware.js"
 import { SlidingWindowLimiter, sendTooMany } from "./rate-limit.js"
 
 // ---------------------------------------------------------------------------
@@ -35,22 +43,32 @@ const newPassword = z
   .min(authConfig.passwordMinLength, `Password must be at least ${authConfig.passwordMinLength} characters`)
   .max(authConfig.passwordMaxLength, `Password must be at most ${authConfig.passwordMaxLength} characters`)
 const totpCode = z.string().regex(/^\d{6}$/, "Enter the 6-digit code")
+// Organization names are shown back as text only; control characters are refused.
+const organizationName = z
+  .string()
+  .trim()
+  .min(2, "Organization name must be at least 2 characters")
+  .max(120, "Organization name must be at most 120 characters")
+  .regex(/^[^\u0000-\u001f\u007f]+$/, "Organization name contains invalid characters")
+const inviteToken = z.string().max(128)
 
 const schemas = {
-  register: z.object({ email, password: newPassword }).strict(),
+  register: z.object({ organization_name: organizationName, email, password: newPassword }).strict(),
   login: z
     .object({
       email,
       password: z.string().min(1).max(authConfig.passwordMaxLength),
       totp_code: z.union([totpCode, z.literal("")]).optional(),
+      account_type: z.enum(["admin", "viewer"]).optional(),
     })
     .strict(),
   password: z.object({ current_password: z.string().min(1).max(authConfig.passwordMaxLength), new_password: newPassword }).strict(),
   code: z.object({ code: totpCode }).strict(),
-  userUpdate: z
-    .object({ role: z.enum(["admin", "operator", "viewer"]).optional(), is_active: z.boolean().optional() })
-    .strict()
-    .refine((v) => v.role !== undefined || v.is_active !== undefined, "Nothing to update"),
+  inviteInspect: z.object({ token: inviteToken }).strict(),
+  inviteAccept: z.object({ token: inviteToken, password: newPassword }).strict(),
+  invite: z.object({ email }).strict(),
+  userUpdate: z.object({ is_active: z.boolean() }).strict(),
+  organization: z.object({ name: organizationName }).strict(),
 }
 
 function parse(schema, req, res) {
@@ -66,10 +84,19 @@ function parse(schema, req, res) {
 }
 
 const GENERIC_LOGIN_ERROR = "Invalid email, password or authentication code"
+const INVALID_INVITE = "This invitation link is invalid, has expired or was already used. Ask your administrator for a new one."
 
-function publicUser(u) {
-  return { id: u.id, email: u.email, role: u.role, mfa_enabled: Boolean(u.mfa_enabled ?? u.totp_enabled) }
+export function publicUser(u) {
+  return {
+    id: u.id,
+    email: u.email,
+    role: u.role,
+    mfa_enabled: Boolean(u.mfa_enabled ?? u.totp_enabled),
+    organization: { id: u.organization_id, name: u.organization_name },
+  }
 }
+
+const validId = (v) => /^[1-9][0-9]{0,9}$/.test(String(v)) && Number(v) <= 2147483647
 
 // ---------------------------------------------------------------------------
 // Rate limiters
@@ -78,12 +105,14 @@ const loginIpLimiter = new SlidingWindowLimiter(authConfig.limits.loginPerIp)
 const loginEmailLimiter = new SlidingWindowLimiter(authConfig.limits.loginPerEmail)
 const registerIpLimiter = new SlidingWindowLimiter(authConfig.limits.registerPerIp)
 const sensitiveUserLimiter = new SlidingWindowLimiter(authConfig.limits.sensitivePerUser)
+const invitesUserLimiter = new SlidingWindowLimiter(authConfig.limits.invitesPerUser)
+const inviteTokenIpLimiter = new SlidingWindowLimiter(authConfig.limits.inviteTokenPerIp)
 setInterval(() => {
-  for (const l of [loginIpLimiter, loginEmailLimiter, registerIpLimiter, sensitiveUserLimiter]) l.sweep()
+  for (const l of [loginIpLimiter, loginEmailLimiter, registerIpLimiter, sensitiveUserLimiter, invitesUserLimiter, inviteTokenIpLimiter]) l.sweep()
 }, 5 * 60_000).unref()
 
 // ---------------------------------------------------------------------------
-// Pre-session CSRF: double-submit cookie (used by login and register only)
+// Pre-session CSRF: double-submit cookie (login, registration, invitations)
 // ---------------------------------------------------------------------------
 function requirePreSessionCsrf(req, res, next) {
   const cookie = readCsrfCookie(req)
@@ -98,13 +127,11 @@ function requirePreSessionCsrf(req, res, next) {
 export function createAuthRouter({ pool, sessions }) {
   const router = express.Router()
 
-  async function userCount() {
-    const r = await pool.query("SELECT COUNT(*)::int AS n FROM users")
-    return r.rows[0].n
-  }
-
   async function registrationOpen() {
-    return authConfig.allowRegistration || (await userCount()) === 0
+    if (authConfig.allowRegistration) return true
+    // With sign-up closed, a brand-new install can still create its first organization.
+    const r = await pool.query("SELECT NOT EXISTS (SELECT 1 FROM users) AS empty")
+    return r.rows[0].empty
   }
 
   async function startSession(req, res, userId) {
@@ -115,13 +142,11 @@ export function createAuthRouter({ pool, sessions }) {
     return csrfToken
   }
 
-  // GET /api/auth/config - what the login page needs to know
+  // GET /api/auth/config - what the sign-in page needs to know
   router.get("/config", async (req, res, next) => {
     try {
       res.json({
         registration_open: await registrationOpen(),
-        first_user: (await userCount()) === 0,
-        approval_required: authConfig.registrationNeedsApproval,
         password_min_length: authConfig.passwordMinLength,
         password_max_length: authConfig.passwordMaxLength,
       })
@@ -140,7 +165,8 @@ export function createAuthRouter({ pool, sessions }) {
     res.json({ csrf_token: token })
   })
 
-  // POST /api/auth/register
+  // POST /api/auth/register { organization_name, email, password }
+  // Creates a new organization and its administrator, then signs them in.
   router.post("/register", requirePreSessionCsrf, async (req, res, next) => {
     try {
       const ipKey = `ip:${req.ip}`
@@ -153,42 +179,48 @@ export function createAuthRouter({ pool, sessions }) {
 
       if (!(await registrationOpen())) {
         audit(req, "register", { outcome: "failure", reason: "registration_closed" })
-        return res.status(403).json({ error: "Registration is closed. Ask an administrator for an account." })
+        return res.status(403).json({ error: "Registration of new organizations is closed." })
       }
 
       const body = parse(schemas.register, req, res)
       if (!body) return
 
       const passwordHash = await hashPassword(body.password)
-      // The first account ever created becomes the administrator; everyone
-      // after that starts as a read-only viewer until an admin promotes them
-      // (and, with REGISTRATION_REQUIRES_APPROVAL, deactivated until approved).
-      const result = await pool.query(
-        `INSERT INTO users (email, password_hash, role, is_active)
-         VALUES ($1, $2,
-                 CASE WHEN EXISTS (SELECT 1 FROM users) THEN 'viewer' ELSE 'admin' END,
-                 NOT EXISTS (SELECT 1 FROM users) OR NOT $3::boolean)
-         ON CONFLICT (email) DO NOTHING
-         RETURNING id, email, role, is_active`,
-        [body.email, passwordHash, authConfig.registrationNeedsApproval],
-      )
-      if (!result.rows.length) {
-        audit(req, "register", { outcome: "failure", reason: "duplicate", email_hash: emailHash(body.email) })
-        return res.status(409).json({ error: "An account with this email already exists" })
+      const client = await pool.connect()
+      let user
+      try {
+        await client.query("BEGIN")
+        const org = await client.query("INSERT INTO organizations (name) VALUES ($1) RETURNING id, name", [body.organization_name])
+        const created = await client.query(
+          `INSERT INTO users (email, password_hash, role, is_active, organization_id)
+           VALUES ($1, $2, 'admin', TRUE, $3)
+           ON CONFLICT (email) DO NOTHING
+           RETURNING id, email, role, totp_enabled, organization_id`,
+          [body.email, passwordHash, org.rows[0].id],
+        )
+        if (!created.rows.length) {
+          await client.query("ROLLBACK")
+          audit(req, "register", { outcome: "failure", reason: "duplicate", email_hash: emailHash(body.email) })
+          return res.status(409).json({ error: "An account with this email already exists" })
+        }
+        await client.query("COMMIT")
+        user = { ...created.rows[0], organization_name: org.rows[0].name }
+      } catch (e) {
+        await client.query("ROLLBACK").catch(() => {})
+        throw e
+      } finally {
+        client.release()
       }
-      const user = result.rows[0]
-      if (user.role === "admin") {
-        // The first account adopts cameras that existed before accounts did.
-        await pool.query("UPDATE cameras SET owner_user_id = $1 WHERE owner_user_id IS NULL", [user.id])
-      }
-      audit(req, "register", { outcome: "success", user_id: user.id, role: user.role, email_hash: emailHash(user.email) })
-      res.status(201).json({ email: user.email, role: user.role, pending_approval: !user.is_active })
+
+      const csrfToken = await startSession(req, res, user.id)
+      audit(req, "register", { outcome: "success", user_id: user.id, organization_id: user.organization_id, email_hash: emailHash(user.email) })
+      res.status(201).json({ user: publicUser(user), csrf_token: csrfToken })
     } catch (e) {
       next(e)
     }
   })
 
-  // POST /api/auth/login
+  // POST /api/auth/login { email, password, totp_code?, account_type? }
   router.post("/login", requirePreSessionCsrf, async (req, res, next) => {
     try {
       const ipKey = `ip:${req.ip}`
@@ -204,8 +236,10 @@ export function createAuthRouter({ pool, sessions }) {
       if (!body) return
 
       const { rows } = await pool.query(
-        `SELECT id, email, password_hash, role, is_active, totp_enabled, totp_secret_enc, totp_last_step
-           FROM users WHERE email = $1`,
+        `SELECT u.id, u.email, u.password_hash, u.role, u.is_active, u.totp_enabled, u.totp_secret_enc, u.totp_last_step,
+                u.organization_id, o.name AS organization_name
+           FROM users u LEFT JOIN organizations o ON o.id = u.organization_id
+          WHERE u.email = $1`,
         [body.email],
       )
       const user = rows[0]
@@ -216,7 +250,9 @@ export function createAuthRouter({ pool, sessions }) {
       let matchedStep = null
       if (!user) reason = "unknown_email"
       else if (!passwordOk) reason = "bad_password"
-      else if (!user.is_active) reason = "inactive"
+      else if (!user.is_active || !user.organization_id) reason = "inactive"
+      // The sign-in page says which kind of account it is for; the wrong kind gets the generic error.
+      else if (body.account_type && body.account_type !== user.role) reason = "wrong_account_type"
       else if (user.totp_enabled) {
         try {
           const secret = decryptSecret(user.totp_secret_enc, user.id)
@@ -246,6 +282,99 @@ export function createAuthRouter({ pool, sessions }) {
       const csrfToken = await startSession(req, res, user.id)
       audit(req, "login", { outcome: "success", user_id: user.id, mfa: user.totp_enabled })
       res.json({ user: publicUser(user), csrf_token: csrfToken })
+    } catch (e) {
+      next(e)
+    }
+  })
+
+  // ---- invitations (no session; the token is the credential) ----------------
+
+  /** Per-IP limit on failed token checks. Returns false (and answers 429) when limited. */
+  function inviteLimited(req, res) {
+    const retry = inviteTokenIpLimiter.retryAfter(`ip:${req.ip}`)
+    if (retry) {
+      audit(req, "invite_token", { outcome: "blocked", reason: "rate_limited", path: req.path })
+      sendTooMany(res, retry)
+      return true
+    }
+    return false
+  }
+  function inviteFailed(req, res, event, reason) {
+    inviteTokenIpLimiter.record(`ip:${req.ip}`)
+    audit(req, event, { outcome: "failure", reason })
+    res.status(400).json({ error: INVALID_INVITE })
+  }
+
+  // POST /api/auth/invite/inspect { token } -> { email, organization_name, expires_at }
+  router.post("/invite/inspect", requirePreSessionCsrf, async (req, res, next) => {
+    try {
+      if (inviteLimited(req, res)) return
+      const body = parse(schemas.inviteInspect, req, res)
+      if (!body) return
+      if (!TOKEN_PATTERN.test(body.token)) return inviteFailed(req, res, "invite_inspect", "malformed")
+      const { rows } = await pool.query(
+        `SELECT i.email, i.expires_at, o.name AS organization_name
+           FROM invitations i JOIN organizations o ON o.id = i.organization_id
+          WHERE i.token_hash = $1 AND i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > NOW()`,
+        [sha256Hex(body.token)],
+      )
+      if (!rows.length) return inviteFailed(req, res, "invite_inspect", "invalid")
+      res.json(rows[0])
+    } catch (e) {
+      next(e)
+    }
+  })
+
+  // POST /api/auth/invite/accept { token, password } - creates the viewer and signs them in
+  router.post("/invite/accept", requirePreSessionCsrf, async (req, res, next) => {
+    try {
+      if (inviteLimited(req, res)) return
+      const body = parse(schemas.inviteAccept, req, res)
+      if (!body) return
+      if (!TOKEN_PATTERN.test(body.token)) return inviteFailed(req, res, "invite_accept", "malformed")
+
+      const passwordHash = await hashPassword(body.password)
+      const client = await pool.connect()
+      let user
+      try {
+        await client.query("BEGIN")
+        // Single use: only one request can flip accepted_at, however many race.
+        const inv = await client.query(
+          `UPDATE invitations SET accepted_at = NOW()
+            WHERE token_hash = $1 AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > NOW()
+            RETURNING id, organization_id, email`,
+          [sha256Hex(body.token)],
+        )
+        if (!inv.rows.length) {
+          await client.query("ROLLBACK")
+          return inviteFailed(req, res, "invite_accept", "invalid")
+        }
+        const { organization_id, email: invitedEmail } = inv.rows[0]
+        const created = await client.query(
+          `INSERT INTO users (email, password_hash, role, is_active, organization_id)
+           VALUES ($1, $2, 'viewer', TRUE, $3)
+           ON CONFLICT (email) DO NOTHING
+           RETURNING id, email, role, totp_enabled, organization_id`,
+          [invitedEmail, passwordHash, organization_id],
+        )
+        if (!created.rows.length) {
+          await client.query("ROLLBACK")
+          audit(req, "invite_accept", { outcome: "failure", reason: "duplicate", email_hash: emailHash(invitedEmail) })
+          return res.status(409).json({ error: "An account with this email already exists. Sign in instead." })
+        }
+        const org = await client.query("SELECT name FROM organizations WHERE id = $1", [organization_id])
+        await client.query("COMMIT")
+        user = { ...created.rows[0], organization_name: org.rows[0]?.name }
+      } catch (e) {
+        await client.query("ROLLBACK").catch(() => {})
+        throw e
+      } finally {
+        client.release()
+      }
+
+      const csrfToken = await startSession(req, res, user.id)
+      audit(req, "invite_accept", { outcome: "success", user_id: user.id, organization_id: user.organization_id })
+      res.status(201).json({ user: publicUser(user), csrf_token: csrfToken })
     } catch (e) {
       next(e)
     }
@@ -398,48 +527,216 @@ export function createAuthRouter({ pool, sessions }) {
   return router
 }
 
+// ---------------------------------------------------------------------------
+// /api/users - the administrator's view of their own organization only
+// ---------------------------------------------------------------------------
 export function createUsersRouter({ pool, sessions }) {
   const router = express.Router()
   router.use(requireAuth, requireRole("admin"), requireCsrf)
 
-  // GET /api/users
-  router.get("/", async (_req, res, next) => {
+  const MEMBER_COLS = "id, email, role, is_active, totp_enabled AS mfa_enabled, created_at, last_login_at"
+
+  // GET /api/users -> { members, invitations } (pending invitations only)
+  router.get("/", async (req, res, next) => {
     try {
-      const { rows } = await pool.query(
-        `SELECT id, email, role, is_active, totp_enabled AS mfa_enabled, created_at, last_login_at
-           FROM users ORDER BY created_at ASC`,
-      )
-      res.json(rows)
+      const org = req.user.organization_id
+      const [members, invitations] = await Promise.all([
+        pool.query(`SELECT ${MEMBER_COLS} FROM users WHERE organization_id = $1 ORDER BY (role = 'admin') DESC, created_at ASC`, [org]),
+        pool.query(
+          `SELECT id, email, created_at, expires_at FROM invitations
+            WHERE organization_id = $1 AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > NOW()
+            ORDER BY created_at DESC`,
+          [org],
+        ),
+      ])
+      res.json({ members: members.rows, invitations: invitations.rows, mail_configured: mailConfigured() })
     } catch (e) {
       next(e)
     }
   })
 
-  // PATCH /api/users/:id  { role?, is_active? }
+  // POST /api/users/invite { email } - single-use link, emailed or handed back
+  router.post("/invite", async (req, res, next) => {
+    try {
+      const key = `user:${req.user.id}`
+      const retry = invitesUserLimiter.retryAfter(key)
+      if (retry) {
+        audit(req, "invite_create", { outcome: "blocked", reason: "rate_limited", user_id: req.user.id })
+        return sendTooMany(res, retry)
+      }
+      const body = parse(schemas.invite, req, res)
+      if (!body) return
+      invitesUserLimiter.record(key)
+      const org = req.user.organization_id
+
+      const member = await pool.query("SELECT 1 FROM users WHERE email = $1 AND organization_id = $2", [body.email, org])
+      if (member.rows.length) return res.status(409).json({ error: "This person is already a member of your organization" })
+
+      const token = randomToken(32)
+      const client = await pool.connect()
+      let invitation
+      try {
+        await client.query("BEGIN")
+        // A new invitation replaces any earlier link for the same address.
+        await client.query(
+          `UPDATE invitations SET revoked_at = NOW()
+            WHERE organization_id = $1 AND email = $2 AND accepted_at IS NULL AND revoked_at IS NULL`,
+          [org, body.email],
+        )
+        const r = await client.query(
+          `INSERT INTO invitations (organization_id, email, token_hash, invited_by, expires_at)
+           VALUES ($1, $2, $3, $4, NOW() + make_interval(hours => $5))
+           RETURNING id, email, created_at, expires_at`,
+          [org, body.email, sha256Hex(token), req.user.id, authConfig.inviteTtlHours],
+        )
+        await client.query("COMMIT")
+        invitation = r.rows[0]
+      } catch (e) {
+        await client.query("ROLLBACK").catch(() => {})
+        throw e
+      } finally {
+        client.release()
+      }
+
+      // The token travels in the fragment: browsers never send it to a server,
+      // so it stays out of access logs and Referer headers.
+      const url = `${authConfig.appUrl || gatewayOrigin(req)}/invite#token=${token}`
+      let emailed = false
+      let mailError = false
+      try {
+        emailed = await sendInvite({
+          to: body.email,
+          organizationName: req.user.organization_name,
+          inviterEmail: req.user.email,
+          url,
+          expiresAt: invitation.expires_at,
+        })
+      } catch (e) {
+        mailError = true
+        console.error("[Mail] Invitation could not be sent:", e?.code || e?.message || "error")
+      }
+      audit(req, "invite_create", {
+        outcome: "success",
+        user_id: req.user.id,
+        organization_id: org,
+        invitation_id: invitation.id,
+        email_hash: emailHash(body.email),
+        emailed,
+      })
+      res.status(201).json({ invitation, emailed, ...(emailed ? {} : { invite_url: url, mail_error: mailError }) })
+    } catch (e) {
+      next(e)
+    }
+  })
+
+  // DELETE /api/users/invites/:id - revoke a pending invitation
+  router.delete("/invites/:id", async (req, res, next) => {
+    try {
+      if (!validId(req.params.id)) return res.status(404).json({ error: "Invitation not found" })
+      const { rows } = await pool.query(
+        `UPDATE invitations SET revoked_at = NOW()
+          WHERE id = $1 AND organization_id = $2 AND accepted_at IS NULL AND revoked_at IS NULL
+          RETURNING id`,
+        [Number(req.params.id), req.user.organization_id],
+      )
+      if (!rows.length) return res.status(404).json({ error: "Invitation not found" })
+      audit(req, "invite_revoke", { outcome: "success", user_id: req.user.id, invitation_id: rows[0].id })
+      res.status(204).end()
+    } catch (e) {
+      next(e)
+    }
+  })
+
+  /** :id as a viewer of the caller's organization (never the admin), or 404/400. */
+  function targetId(req, res) {
+    if (!validId(req.params.id)) {
+      res.status(404).json({ error: "User not found" })
+      return null
+    }
+    const id = Number(req.params.id)
+    if (id === req.user.id) {
+      res.status(400).json({ error: "You cannot deactivate or remove your own account." })
+      return null
+    }
+    return id
+  }
+
+  // PATCH /api/users/:id { is_active } - viewers only
   router.patch("/:id", async (req, res, next) => {
     try {
-      if (!/^[1-9][0-9]{0,9}$/.test(req.params.id) || Number(req.params.id) > 2147483647) {
-        return res.status(404).json({ error: "User not found" })
-      }
-      const id = Number(req.params.id)
-      if (id === req.user.id) {
-        return res.status(400).json({ error: "You cannot change your own role or status. Ask another admin." })
-      }
+      const id = targetId(req, res)
+      if (id === null) return
       const body = parse(schemas.userUpdate, req, res)
       if (!body) return
       const { rows } = await pool.query(
-        `UPDATE users
-            SET role = COALESCE($2, role),
-                is_active = COALESCE($3, is_active)
-          WHERE id = $1
-          RETURNING id, email, role, is_active, totp_enabled AS mfa_enabled, created_at, last_login_at`,
-        [id, body.role ?? null, body.is_active ?? null],
+        `UPDATE users SET is_active = $3
+          WHERE id = $1 AND organization_id = $2 AND role = 'viewer'
+          RETURNING ${MEMBER_COLS}`,
+        [id, req.user.organization_id, body.is_active],
       )
       if (!rows.length) return res.status(404).json({ error: "User not found" })
-      // Any change to role or status ends that user's sessions, so it applies immediately.
+      // A change of status ends that user's sessions, so it applies immediately.
       await sessions.destroyAllForUser(id)
-      audit(req, "user_update", { outcome: "success", user_id: req.user.id, target_user_id: id, ...body })
+      audit(req, "user_update", { outcome: "success", user_id: req.user.id, target_user_id: id, is_active: body.is_active })
       res.json(rows[0])
+    } catch (e) {
+      next(e)
+    }
+  })
+
+  // DELETE /api/users/:id - remove a viewer (their sessions go with the account)
+  router.delete("/:id", async (req, res, next) => {
+    try {
+      const id = targetId(req, res)
+      if (id === null) return
+      const { rows } = await pool.query(
+        "DELETE FROM users WHERE id = $1 AND organization_id = $2 AND role = 'viewer' RETURNING id",
+        [id, req.user.organization_id],
+      )
+      if (!rows.length) return res.status(404).json({ error: "User not found" })
+      await pool.query("DELETE FROM dashboard_widgets WHERE user_id = $1", [String(id)])
+      audit(req, "user_remove", { outcome: "success", user_id: req.user.id, target_user_id: id })
+      res.status(204).end()
+    } catch (e) {
+      next(e)
+    }
+  })
+
+  return router
+}
+
+// ---------------------------------------------------------------------------
+// /api/organization - any member reads it, only the administrator renames it
+// ---------------------------------------------------------------------------
+export function createOrganizationRouter({ pool }) {
+  const router = express.Router()
+  router.use(requireAuth, requireCsrf)
+
+  const summary = (org) =>
+    pool
+      .query(
+        `SELECT o.id, o.name, o.created_at,
+                (SELECT COUNT(*)::int FROM users u WHERE u.organization_id = o.id) AS member_count
+           FROM organizations o WHERE o.id = $1`,
+        [org],
+      )
+      .then((r) => r.rows[0])
+
+  router.get("/", async (req, res, next) => {
+    try {
+      res.json(await summary(req.user.organization_id))
+    } catch (e) {
+      next(e)
+    }
+  })
+
+  router.patch("/", requireRole("admin"), async (req, res, next) => {
+    try {
+      const body = parse(schemas.organization, req, res)
+      if (!body) return
+      await pool.query("UPDATE organizations SET name = $2 WHERE id = $1", [req.user.organization_id, body.name])
+      audit(req, "organization_rename", { outcome: "success", user_id: req.user.id, organization_id: req.user.organization_id })
+      res.json(await summary(req.user.organization_id))
     } catch (e) {
       next(e)
     }

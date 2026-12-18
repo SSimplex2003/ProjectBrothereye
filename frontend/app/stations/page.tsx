@@ -5,6 +5,8 @@ import useSWR from "swr"
 import Link from "next/link"
 import { Plus, RefreshCw, Pencil, Trash2, Factory, Bot, CheckCircle2, XCircle, ChevronRight } from "lucide-react"
 import { PageHeader } from "@/components/page-header"
+import { useAuth } from "@/components/auth-provider"
+import { canEdit } from "@/lib/auth-client"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
@@ -21,13 +23,16 @@ import { LiveStreamViewer } from "@/components/live-stream-viewer"
 const STATION_TYPES = ["Assembly", "Soldering", "Milling", "Packaging", "Inspection", "Other"]
 
 export default function StationsPage() {
+  const { user } = useAuth()
+  // Viewers read; only the organization's administrator changes anything.
+  const editable = canEdit(user)
   const { data: stations, error, isLoading, mutate } = useSWR("stations", fetchStations)
   const { data: templates } = useSWR("cycle-templates", () => fetchCycleTemplates())
-  const { data: aiCameras } = useSWR("ai-cameras", fetchStreamCameras, { 
+  const { data: aiCameras } = useSWR("ai-cameras", fetchStreamCameras, {
     refreshInterval: 10000,
     onError: () => {} // Silently fail if stream server is down
   })
-  
+
   const [isCreateOpen, setIsCreateOpen] = useState(false)
   const [editingStation, setEditingStation] = useState<Station | null>(null)
   const [deletingStation, setDeletingStation] = useState<Station | null>(null)
@@ -38,7 +43,7 @@ export default function StationsPage() {
       setFormError("")
       const aiCameraId = formData.get("ai_camera_id") as string
       const selectedAiCamera = aiCameras?.find(c => c.id === aiCameraId)
-      
+
       await createStation({
         name: formData.get("name") as string,
         station_type: formData.get("station_type") as string,
@@ -65,7 +70,7 @@ export default function StationsPage() {
       setFormError("")
       const aiCameraId = formData.get("ai_camera_id") as string
       const selectedAiCamera = aiCameras?.find(c => c.id === aiCameraId)
-      
+
       await updateStation(editingStation.id, {
         name: formData.get("name") as string,
         station_type: formData.get("station_type") as string,
@@ -105,14 +110,16 @@ export default function StationsPage() {
           Refresh
         </Button>
         <Dialog open={isCreateOpen} onOpenChange={setIsCreateOpen}>
-          <DialogTrigger asChild>
-            <Button size="sm" className="gap-2">
-              <Plus className="h-4 w-4" />
-              Add Station
-            </Button>
-          </DialogTrigger>
+          {editable && (
+            <DialogTrigger asChild>
+              <Button size="sm" className="gap-2">
+                <Plus className="h-4 w-4" />
+                Add Station
+              </Button>
+            </DialogTrigger>
+          )}
           <DialogContent>
-            <StationForm 
+            <StationForm
               title="Add Station"
               description="Create a new factory workstation"
               templates={templates || []}
@@ -142,7 +149,9 @@ export default function StationsPage() {
           <div className="flex flex-col items-center justify-center py-12 text-muted-foreground">
             <Factory className="h-12 w-12 mb-4" />
             <p>No stations configured yet</p>
-            <p className="text-sm">Click "Add Station" to create your first workstation</p>
+            <p className="text-sm">
+              {editable ? 'Click "Add Station" to create your first workstation' : "Your administrator has not added any stations yet"}
+            </p>
           </div>
         )}
 
@@ -160,18 +169,18 @@ export default function StationsPage() {
                       <CardDescription>{station.station_type}</CardDescription>
                     </div>
                   </div>
-                  <div className="flex items-center gap-1">
-                    <Button 
-                      variant="ghost" 
-                      size="icon" 
+                  <div className={editable ? "flex items-center gap-1" : "hidden"}>
+                    <Button
+                      variant="ghost"
+                      size="icon"
                       className="h-8 w-8"
                       onClick={() => setEditingStation(station)}
                     >
                       <Pencil className="h-4 w-4" />
                     </Button>
-                    <Button 
-                      variant="ghost" 
-                      size="icon" 
+                    <Button
+                      variant="ghost"
+                      size="icon"
                       className="h-8 w-8 text-destructive hover:text-destructive"
                       onClick={() => setDeletingStation(station)}
                     >
@@ -238,7 +247,7 @@ export default function StationsPage() {
       <Dialog open={!!editingStation} onOpenChange={(open) => !open && setEditingStation(null)}>
         <DialogContent>
           {editingStation && (
-            <StationForm 
+            <StationForm
               title="Edit Station"
               description="Update workstation configuration"
               station={editingStation}
@@ -293,9 +302,9 @@ function StationForm({
   const [hasRobot, setHasRobot] = useState(station?.has_robot ?? false)
   const [isActive, setIsActive] = useState(station?.is_active ?? true)
   const [showStream, setShowStream] = useState(station?.show_stream ?? false)
-  
+
   // Find the currently linked AI camera by matching stream URL
-  const currentAiCameraId = station?.camera_stream_url 
+  const currentAiCameraId = station?.camera_stream_url
     ? aiCameras.find(c => station.camera_stream_url?.includes(c.id))?.id || ""
     : ""
   const [selectedAiCameraId, setSelectedAiCameraId] = useState<string>(currentAiCameraId)
@@ -347,18 +356,18 @@ function StationForm({
         </div>
         <div className="flex items-center justify-between">
           <Label htmlFor="has_robot">Has Robot</Label>
-          <Switch 
-            id="has_robot" 
-            name="has_robot" 
+          <Switch
+            id="has_robot"
+            name="has_robot"
             checked={hasRobot}
             onCheckedChange={setHasRobot}
           />
         </div>
         <div className="flex items-center justify-between">
           <Label htmlFor="is_active">Active</Label>
-          <Switch 
-            id="is_active" 
-            name="is_active" 
+          <Switch
+            id="is_active"
+            name="is_active"
             checked={isActive}
             onCheckedChange={setIsActive}
           />
@@ -415,7 +424,7 @@ function StationForm({
             <div className="mt-3 p-3 rounded-lg bg-status-working/10 border border-status-working/20">
               <p className="text-sm text-status-working font-medium">Camera will be linked</p>
               <p className="text-xs text-muted-foreground mt-1">
-                {showStream 
+                {showStream
                   ? "Live feed will be visible on the stations list and detail page."
                   : "Live feed and AI detections will be shown on the station detail page."}
               </p>

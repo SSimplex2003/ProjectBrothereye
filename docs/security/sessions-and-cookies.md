@@ -113,5 +113,5 @@ For every request to the backend, in this order (`frontend/backend/auth/index.js
 8. Session lookup (sets `req.user`)
 9. `/api/auth/*` and `/api/users/*` routes, with their own checks
 10. Everything else under `/api`: session required (except `GET /api/health`), then CSRF token for writes,
-    then operator-or-admin role for writes; numeric `:id` path parameters must be positive 32-bit integers
+    then the admin role for writes; numeric `:id` path parameters must be positive 32-bit integers
 11. Unknown `/api` path: JSON `404`

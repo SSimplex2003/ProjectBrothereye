@@ -1,19 +1,18 @@
 "use client"
 
 import { useState } from "react"
-import { KeyRound, Loader2, LogOut, ShieldCheck, ShieldOff, UserRound } from "lucide-react"
+import { Building2, KeyRound, Loader2, LogOut, ShieldCheck, ShieldOff, UserRound } from "lucide-react"
 import { PageHeader } from "@/components/page-header"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Badge } from "@/components/ui/badge"
 import { useAuth } from "@/components/auth-provider"
-import { ApiError, changePassword, disableMfa, enableMfa, startMfaSetup } from "@/lib/auth-client"
+import { ApiError, ROLE_LABEL, changePassword, disableMfa, enableMfa, renameOrganization, startMfaSetup } from "@/lib/auth-client"
 
 const ROLE_TEXT = {
-  admin: "Full access, including user management.",
-  operator: "Can view everything and create, edit or delete stations, cameras, plans and alerts.",
-  viewer: "Read-only access. Ask an administrator if you need to make changes.",
+  admin: "You own this organization: you manage its data and invite its viewers.",
+  viewer: "Read-only access to this organization. Ask its administrator if something needs to change.",
 } as const
 
 function errorText(err: unknown) {
@@ -227,6 +226,44 @@ function TwoFactor() {
   )
 }
 
+function OrganizationForm({ current }: { current: string }) {
+  const { refresh } = useAuth()
+  const [name, setName] = useState(current)
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState<{ kind: "error" | "ok"; text: string } | null>(null)
+
+  async function onSubmit(e: React.FormEvent) {
+    e.preventDefault()
+    setMsg(null)
+    setBusy(true)
+    try {
+      await renameOrganization(name)
+      await refresh()
+      setMsg({ kind: "ok", text: "Organization renamed." })
+    } catch (err) {
+      setMsg({ kind: "error", text: errorText(err) })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <form onSubmit={onSubmit} className="space-y-3">
+      {msg && <Message kind={msg.kind} text={msg.text} />}
+      <div className="space-y-1.5">
+        <Label htmlFor="org-name">Organization name</Label>
+        <div className="flex flex-wrap gap-2">
+          <Input id="org-name" className="max-w-sm" required minLength={2} maxLength={120} value={name} onChange={(e) => setName(e.target.value)} />
+          <Button type="submit" variant="outline" disabled={busy || name.trim() === current}>
+            {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />}
+            Rename
+          </Button>
+        </div>
+      </div>
+    </form>
+  )
+}
+
 export default function AccountPage() {
   const { user, signOut } = useAuth()
   if (!user) return null
@@ -239,15 +276,21 @@ export default function AccountPage() {
           <dl className="grid gap-2 text-sm sm:grid-cols-[8rem_1fr]">
             <dt className="text-muted-foreground">Email</dt>
             <dd className="font-medium">{user.email}</dd>
+            <dt className="text-muted-foreground">Organization</dt>
+            <dd className="font-medium">{user.organization.name}</dd>
             <dt className="text-muted-foreground">Role</dt>
             <dd>
-              <Badge variant="secondary" className="capitalize">
-                {user.role}
-              </Badge>
+              <Badge variant="secondary">{ROLE_LABEL[user.role]}</Badge>
               <span className="ml-2 text-muted-foreground">{ROLE_TEXT[user.role]}</span>
             </dd>
           </dl>
         </Section>
+
+        {user.role === "admin" && (
+          <Section icon={Building2} title="Organization" description="Shown to your viewers and in invitation emails.">
+            <OrganizationForm current={user.organization.name} />
+          </Section>
+        )}
 
         <Section icon={KeyRound} title="Password" description="Changing it signs out your other sessions.">
           <PasswordForm />

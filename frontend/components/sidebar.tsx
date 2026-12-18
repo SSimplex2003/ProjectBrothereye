@@ -7,6 +7,7 @@ import { usePathname } from "next/navigation"
 import { Wordmark } from "@/components/brand"
 import { Activity, History, LayoutDashboard, Factory, Calendar, Bell, Video, Moon, Sun, RotateCw, Menu, X, UserRound, Users, LogOut } from "lucide-react"
 import { useAuth } from "@/components/auth-provider"
+import { ROLE_LABEL } from "@/lib/auth-client"
 import { Button } from "@/components/ui/button"
 import { useEffect, useState } from "react"
 
@@ -24,7 +25,7 @@ const navItems = [
 
 const accountItems = [
   { href: "/account", label: "Account", icon: UserRound, adminOnly: false },
-  { href: "/users", label: "Users", icon: Users, adminOnly: true },
+  { href: "/users", label: "Members", icon: Users, adminOnly: true },
 ]
 
 export function Sidebar() {
@@ -121,7 +122,10 @@ export function Sidebar() {
                   <p className="truncate text-sm font-medium text-foreground" title={user.email}>
                     {user.email}
                   </p>
-                  <p className="label-mono mt-0.5 !text-[0.625rem]">{user.role}</p>
+                  <p className="truncate text-xs text-muted-foreground" title={user.organization.name}>
+                    {user.organization.name}
+                  </p>
+                  <p className="label-mono mt-0.5 !text-[0.625rem]">{ROLE_LABEL[user.role]}</p>
                 </div>
                 <Button
                   variant="ghost"

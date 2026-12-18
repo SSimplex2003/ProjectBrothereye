@@ -47,13 +47,22 @@ restart. Do not rotate `PROD_DB_PASSWORD` this way: the database keeps the old o
 
 | Variable | Default | Description |
 |---|---|---|
-| `NODE_ENV` | *(unset)* | `production` makes `AUTH_SECRET` mandatory and turns on approval for new accounts. |
+| `NODE_ENV` | *(unset)* | `production` makes `AUTH_SECRET` mandatory. |
 | `AUTH_SECRET` | built-in development value | See [Secrets](#secrets). **Required in production**, at least 32 characters. |
 | `COOKIE_SECURE` | `true` | `Secure` flag and `__Host-` cookie names. BrotherEye is always served over HTTPS, so leave it on; `false` exists only for running the test suite against a bare HTTP API. |
 | `SESSION_IDLE_SECONDS` | `900` (15 min) | A session ends after this long without a request. |
 | `SESSION_ABSOLUTE_SECONDS` | `43200` (12 h) | A session ends this long after sign-in, regardless of activity. |
-| `ALLOW_REGISTRATION` | `true` | Whether the sign-in page offers *Create one*. New accounts are viewers. The very first account can always be created. |
-| `REGISTRATION_REQUIRES_APPROVAL` | `true` in production, else `false` | New accounts (after the first admin) start deactivated until an admin activates them on **Users**. |
+| `ALLOW_REGISTRATION` | `true` | Whether new organizations can be registered (*Register organization* on the sign-in page). Each registration creates an organization and its admin. Viewers always join by invitation, whatever this says. |
+| `APP_URL` | *(gateway origin of the request)* | Base address put in invitation links, for example `https://brothereye.factory.local`. Set it when the admin reaches the dashboard by a different name than the invitees will. |
+| `INVITE_TTL_HOURS` | `72` | How long an invitation link stays valid. |
+| `SMTP_HOST` | *(empty)* | Mail server for invitations. Empty: nothing is emailed and the admin is shown the link to pass on. |
+| `SMTP_PORT` | `587` | Mail server port. |
+| `SMTP_SECURE` | `false` | `true` for implicit TLS (port 465). With `false`, STARTTLS is required; a server without it is refused. |
+| `SMTP_USER`, `SMTP_PASSWORD` | *(empty)* | Mail server login, if it needs one. Keep the password in `.secrets\brothereye.env`. |
+| `SMTP_FROM` | *(empty)* | Sender address of the invitation emails. |
+| `SMTP_TLS_MIN_VERSION` | `TLSv1.3` | Set `TLSv1.2` only for a mail server that cannot do TLS 1.3. |
+| `RATE_INVITES_MAX` | `20` | Invitations one admin may send per hour. |
+| `RATE_INVITE_TOKEN_IP_MAX` | `20` | Failed invitation-link attempts allowed per IP per 15 minutes. |
 | `RATE_LOGIN_IP_MAX` | `20` | Failed logins allowed per IP per 15 minutes. |
 | `RATE_LOGIN_EMAIL_MAX` | `5` | Failed logins allowed per email per 15 minutes. |
 | `RATE_REGISTER_IP_MAX` | `10` | Registration attempts allowed per IP per hour. |

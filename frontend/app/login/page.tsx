@@ -8,35 +8,55 @@ import { Wordmark } from "@/components/brand"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useAuth } from "@/components/auth-provider"
-import { ApiError, getAuthConfig, login, register, type AuthConfig } from "@/lib/auth-client"
+import { ApiError, getAuthConfig, login, registerOrganization, type AuthConfig } from "@/lib/auth-client"
 import { safeNext } from "@/lib/safe-next"
 
-/** Only same-site relative paths are allowed as a post-login destination (no open redirect). */
+// Three ways in: an organization's administrator signs in, a viewer signs in,
+// or someone registers a new organization (and becomes its administrator).
+// Viewers have no sign-up here: they join through an invitation link (/invite).
+type Mode = "admin" | "viewer" | "register"
 
+const COPY: Record<Mode, { eyebrow: string; title: string; lead: string }> = {
+  admin: {
+    eyebrow: "Organization admin",
+    title: "Sign in as administrator",
+    lead: "Manage your organization's cameras, stations, planning and viewers.",
+  },
+  viewer: {
+    eyebrow: "Viewer",
+    title: "Sign in as viewer",
+    lead: "Follow your organization's line, read-only. Viewer accounts are created from an invitation email.",
+  },
+  register: {
+    eyebrow: "New organization",
+    title: "Register your organization",
+    lead: "You become its administrator. Your organization starts empty and nobody else can see its data.",
+  },
+}
+
+/** Only same-site relative paths are allowed as a post-login destination (no open redirect). */
 function LoginCard() {
   const router = useRouter()
   const params = useSearchParams()
   const { user, refresh } = useAuth()
   const next = safeNext(params.get("next"))
 
-  const [mode, setMode] = useState<"login" | "register">("login")
+  const [mode, setMode] = useState<Mode>("admin")
   const [config, setConfig] = useState<AuthConfig | null>(null)
   const [configError, setConfigError] = useState(false)
+  const [organizationName, setOrganizationName] = useState("")
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")
   const [confirm, setConfirm] = useState("")
   const [code, setCode] = useState("")
   const [error, setError] = useState<string | null>(null)
-  const [notice, setNotice] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
   useEffect(() => {
     getAuthConfig()
-      .then((c) => {
-        setConfig(c)
-        if (c.first_user) setMode("register")
-      })
+      .then(setConfig)
       .catch(() => setConfigError(true))
   }, [])
 
@@ -47,44 +67,30 @@ function LoginCard() {
 
   const minLength = config?.password_min_length ?? 12
   const maxLength = config?.password_max_length ?? 128
+  const registrationOpen = config?.registration_open ?? false
+  const registering = mode === "register"
 
-  function switchMode(m: "login" | "register") {
+  function switchMode(m: Mode) {
     setMode(m)
     setError(null)
-    setNotice(null)
     setPassword("")
     setConfirm("")
+    setCode("")
   }
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault()
     setError(null)
-    setNotice(null)
-
-    if (mode === "register" && password !== confirm) {
+    if (registering && password !== confirm) {
       setError("The passwords do not match.")
       return
     }
-
     setBusy(true)
     try {
-      if (mode === "register") {
-        const created = await register(email, password)
-        const firstUser = created.role === "admin"
-        switchMode("login")
-        setNotice(
-          firstUser
-            ? "Administrator account created. Sign in to continue."
-            : created.pending_approval
-              ? "Account created. An administrator has to activate it before you can sign in."
-              : "Account created with read-only (viewer) access. Sign in to continue; an administrator can grant more access.",
-        )
-        setConfig((c) => (c ? { ...c, first_user: false } : c))
-      } else {
-        await login(email, password, code.trim() || undefined)
-        await refresh()
-        router.replace(next)
-      }
+      if (registering) await registerOrganization(organizationName, email, password)
+      else await login(email, password, mode, code.trim() || undefined)
+      await refresh()
+      router.replace(registering ? "/dashboard" : next)
     } catch (err) {
       if (err instanceof ApiError) {
         setError(err.fieldErrors.length ? err.fieldErrors.map((f) => f.message).join(" ") : err.message)
@@ -96,32 +102,26 @@ function LoginCard() {
     }
   }
 
-  const registrationOpen = config?.registration_open ?? false
+  const copy = COPY[mode]
 
   return (
     <div className="w-full max-w-[400px]">
+      <Tabs value={mode} onValueChange={(v) => switchMode(v as Mode)} className="mb-7">
+        <TabsList className="w-full" aria-label="Account type">
+          <TabsTrigger value="admin">Organization admin</TabsTrigger>
+          <TabsTrigger value="viewer">Viewer</TabsTrigger>
+        </TabsList>
+      </Tabs>
+
       <div className="mb-7">
-        <p className="label-mono mb-3">{mode === "login" ? "Sign in" : "New account"}</p>
-        <h1 className="text-2xl font-semibold tracking-tight text-foreground">
-          {mode === "login" ? "Sign in" : config?.first_user ? "Create the administrator account" : "Create an account"}
-        </h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          {mode === "login"
-            ? "Use your BrotherEye account to open the monitoring dashboard."
-            : config?.first_user
-              ? "No accounts exist yet. The first account becomes the administrator."
-              : "New accounts start with read-only access."}
-        </p>
+        <p className="label-mono mb-3">{copy.eyebrow}</p>
+        <h1 className="text-2xl font-semibold tracking-tight text-foreground">{copy.title}</h1>
+        <p className="mt-1 text-sm text-muted-foreground">{copy.lead}</p>
       </div>
 
       {configError && (
         <div role="alert" className="mb-4 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
           Cannot reach the BrotherEye API. Check that the backend is running.
-        </div>
-      )}
-      {notice && (
-        <div role="status" className="mb-4 rounded-md border border-primary/30 bg-primary/10 px-3 py-2 text-sm text-foreground">
-          {notice}
         </div>
       )}
       {error && (
@@ -131,6 +131,21 @@ function LoginCard() {
       )}
 
       <form onSubmit={onSubmit} className="space-y-4">
+        {registering && (
+          <div className="space-y-1.5">
+            <Label htmlFor="organization">Organization name</Label>
+            <Input
+              id="organization"
+              autoComplete="organization"
+              required
+              minLength={2}
+              maxLength={120}
+              value={organizationName}
+              onChange={(e) => setOrganizationName(e.target.value)}
+            />
+          </div>
+        )}
+
         <div className="space-y-1.5">
           <Label htmlFor="email">Email</Label>
           <Input
@@ -149,21 +164,19 @@ function LoginCard() {
           <Input
             id="password"
             type="password"
-            autoComplete={mode === "login" ? "current-password" : "new-password"}
+            autoComplete={registering ? "new-password" : "current-password"}
             required
-            minLength={mode === "register" ? minLength : undefined}
+            minLength={registering ? minLength : undefined}
             maxLength={maxLength}
             value={password}
             onChange={(e) => setPassword(e.target.value)}
           />
-          {mode === "register" && (
-            <p className="text-xs text-muted-foreground">
-              At least {minLength} characters. A long passphrase works best.
-            </p>
+          {registering && (
+            <p className="text-xs text-muted-foreground">At least {minLength} characters. A long passphrase works best.</p>
           )}
         </div>
 
-        {mode === "register" ? (
+        {registering ? (
           <div className="space-y-1.5">
             <Label htmlFor="confirm">Confirm password</Label>
             <Input
@@ -196,31 +209,29 @@ function LoginCard() {
 
         <Button type="submit" className="w-full font-semibold" disabled={busy || configError}>
           {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />}
-          {mode === "login" ? "Sign in" : "Create account"}
+          {registering ? "Register organization" : "Sign in"}
         </Button>
       </form>
 
       <div className="mt-5 text-center text-sm text-muted-foreground">
-        {mode === "login" ? (
-          registrationOpen ? (
-            <>
-              No account?{" "}
-              <button type="button" onClick={() => switchMode("register")} className="font-medium text-primary hover:underline">
-                Create one
-              </button>
-            </>
-          ) : (
-            "Need an account? Ask an administrator."
-          )
+        {registering ? (
+          <>
+            Already registered?{" "}
+            <button type="button" onClick={() => switchMode("admin")} className="font-medium text-primary hover:underline">
+              Sign in
+            </button>
+          </>
+        ) : mode === "viewer" ? (
+          "No viewer account? Ask your organization's administrator for an invitation."
+        ) : registrationOpen ? (
+          <>
+            New to BrotherEye?{" "}
+            <button type="button" onClick={() => switchMode("register")} className="font-medium text-primary hover:underline">
+              Register organization
+            </button>
+          </>
         ) : (
-          !config?.first_user && (
-            <>
-              Already have an account?{" "}
-              <button type="button" onClick={() => switchMode("login")} className="font-medium text-primary hover:underline">
-                Sign in
-              </button>
-            </>
-          )
+          "Registration of new organizations is closed."
         )}
       </div>
     </div>
@@ -245,7 +256,7 @@ export default function LoginPage() {
           </p>
           <ul className="mt-8 space-y-3 text-sm text-muted-foreground">
             <li className="flex items-center gap-3">
-              <span className="h-px w-5 bg-primary" /> Cameras are visible to the account that added them
+              <span className="h-px w-5 bg-primary" /> Each organization sees only its own data
             </li>
             <li className="flex items-center gap-3">
               <span className="h-px w-5 bg-primary" /> Encrypted end to end on your own network

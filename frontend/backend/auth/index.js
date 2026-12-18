@@ -3,9 +3,11 @@
 // Request pipeline for /api/* (in order):
 //   request id -> security headers -> JSON body -> cookies
 //   -> per-IP rate limit -> cross-site guard -> load session
-//   -> /api/auth/* and /api/users/* (their own checks)
+//   -> /api/auth/*, /api/users/* and /api/organization (their own checks)
 //   -> everything else: authenticated + CSRF token + write role for non-GET
-// Only GET /api/health is reachable without a session.
+// Only GET /api/health, sign-in, registration and invitation acceptance are
+// reachable without a session. Every data route is scoped to the caller's
+// organization (req.user.organization_id) in server.js and streams.js.
 
 import fs from "node:fs"
 import path from "node:path"
@@ -23,7 +25,7 @@ import {
   requireWriteRole,
   securityHeaders,
 } from "./middleware.js"
-import { createAuthRouter, createUsersRouter } from "./routes.js"
+import { createAuthRouter, createOrganizationRouter, createUsersRouter } from "./routes.js"
 import { createSessionStore } from "./sessions.js"
 
 export { authConfig }
@@ -53,6 +55,7 @@ export function installAuth(app, { pool }) {
 
   app.use("/api/auth", createAuthRouter({ pool, sessions }))
   app.use("/api/users", createUsersRouter({ pool, sessions }))
+  app.use("/api/organization", createOrganizationRouter({ pool }))
 
   app.use("/api", (req, res, next) => (PUBLIC_API_PATHS.has(req.path) ? next() : requireAuth(req, res, next)))
   app.use("/api", requireCsrf, requireWriteRole)
@@ -88,10 +91,10 @@ export function errorHandler(err, req, res, _next) {
   res.status(500).json({ error: "Internal server error", request_id: req.requestId })
 }
 
-/** Applies the auth and camera-ownership migrations if they have not run yet (both idempotent). */
+/** Applies the auth, camera-ownership and organization migrations (all idempotent). */
 export async function ensureAuthSchema(pool) {
   for (const file of SCHEMA_FILES) await pool.query(fs.readFileSync(file, "utf8"))
-  console.log("[Auth] Schema ready (users, auth_sessions, camera ownership)")
+  console.log("[Auth] Schema ready (users, sessions, organizations, invitations)")
 }
 
 // JSON bodies: refuse keys that could reach an object's prototype if a handler
