@@ -83,7 +83,7 @@ upgrade-insecure-requests
   run script.
 - Responses that are never HTML (`/_next/static/*`, `/icon.svg`) get `default-src 'none'` without any script source.
 - In development `'unsafe-eval'` (fast refresh) and `wss:` (the hot-reload socket) are added.
-- Fonts (Geist) are bundled with the app (`geist` npm package) and served from `/_next/static`; no font CDN,
+- Fonts (IBM Plex Sans and Mono, SIL Open Font License) are bundled with the app (`@fontsource` npm packages) and served from `/_next/static`; no font CDN,
   analytics or other third-party request exists.
 
 ## Input validation
