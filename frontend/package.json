@@ -59,7 +59,7 @@
     "geist": "^1.10.0",
     "input-otp": "1.4.1",
     "lucide-react": "^0.454.0",
-    "next": "16.2.0",
+    "next": "16.5.3",
     "next-themes": "^0.4.6",
     "pg": "8.17.1",
     "react": "^19",
@@ -73,7 +73,7 @@
     "tailwind-merge": "^3.3.1",
     "tailwindcss-animate": "^1.0.7",
     "vaul": "^1.1.2",
-    "zod": "3.25.76"
+    "zod": "4.6.6"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.1.9",
