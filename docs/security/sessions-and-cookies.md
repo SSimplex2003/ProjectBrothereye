@@ -69,7 +69,7 @@ That is how `proxy.ts` can see it.
   `theme` (light/dark) and `brothereye.cookie-notice` (the version of the notice the user dismissed).
 - When the cookies change, update the policy page and bump `COOKIE_NOTICE_VERSION` in
   `components/cookie-notice.tsx` so everyone sees the notice again.
-- The Vercel Analytics script that the project template included was removed, so nothing else is set.
+- No analytics or tracking script is included, so nothing else is set.
 
 ## CSRF protection
 

@@ -1,0 +1,134 @@
+# Security smoke tests: run on every push and pull request.
+#   static-scan  - source checks (injection sinks, SQL built from values, secrets)
+#   api-security - auth.e2e + attacks.e2e against a real API and PostgreSQL
+#   build        - the dashboard still builds for production
+# Branch protection on master can require these three checks before merging.
+name: Security tests
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static-scan:
+    name: Static scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node frontend/backend/tests/static-scan.mjs
+
+  api-security:
+    name: API security (auth + attacks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: factory_manager
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      # Throwaway values for this job only: not secrets, nothing real behind them.
+      DB_HOST: 127.0.0.1
+      DB_PORT: "5432"
+      DB_USER: postgres
+      DB_PASSWORD: ci-only-password
+      DB_NAME: factory_manager
+      PORT: "3001"
+      COOKIE_SECURE: "false"
+      NODE_ENV: development
+      AUTH_SECRET: ci-only-auth-secret-0123456789abcdef0123456789abcdef
+      # No AI server in CI: an address nothing listens on (stream routes report it offline).
+      AI_SERVER_URL: http://127.0.0.1:59999
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            frontend/backend/package-lock.json
+      - name: Install
+        run: |
+          npm ci --prefix frontend --no-audit --no-fund
+          npm ci --prefix frontend/backend --no-audit --no-fund
+      - name: Database schema
+        working-directory: frontend
+        run: node scripts/run-migrations.js
+
+      - name: Start API
+        working-directory: frontend/backend
+        run: |
+          node server.js > "$RUNNER_TEMP/api.log" 2>&1 &
+          for i in $(seq 1 60); do
+            curl -fs http://127.0.0.1:3001/api/auth/csrf > /dev/null && exit 0
+            sleep 1
+          done
+          echo "API did not start"; cat "$RUNNER_TEMP/api.log"; exit 1
+
+      - name: Auth tests
+        working-directory: frontend/backend
+        run: node tests/auth.e2e.mjs http://127.0.0.1:3001
+
+      # Each suite starts from an empty database (it registers the same test
+      # accounts) and a fresh API process (fresh rate limits).
+      - name: Fresh database and API for the attack tests
+        run: |
+          pkill -f "node server.js" || true
+          PGPASSWORD="$DB_PASSWORD" psql -h "$DB_HOST" -U "$DB_USER" -d postgres -c "CREATE DATABASE factory_attacks"
+          echo "DB_NAME=factory_attacks" >> "$GITHUB_ENV"
+          cd frontend && DB_NAME=factory_attacks node scripts/run-migrations.js
+          cd backend && DB_NAME=factory_attacks node server.js >> "$RUNNER_TEMP/api.log" 2>&1 &
+          for i in $(seq 1 60); do
+            curl -fs http://127.0.0.1:3001/api/auth/csrf > /dev/null && exit 0
+            sleep 1
+          done
+          echo "API did not restart"; tail -n 30 "$RUNNER_TEMP/api.log"; exit 1
+
+      - name: Attack tests
+        working-directory: frontend/backend
+        run: node tests/attacks.e2e.mjs http://127.0.0.1:3001
+
+      - name: No unhandled errors in the API log
+        if: always()
+        run: |
+          grep -v '^{' "$RUNNER_TEMP/api.log" | tail -n 50 || true
+          if grep -q unhandled_exception "$RUNNER_TEMP/api.log"; then echo "Unhandled exceptions in API log"; exit 1; fi
+
+  build:
+    name: Dashboard build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: frontend
+      - run: npx next build
+        working-directory: frontend

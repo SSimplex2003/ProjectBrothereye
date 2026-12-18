@@ -18,6 +18,8 @@ const securityHeaders = [
 
 const nextConfig = {
   poweredByHeader: false,
+  // No framework badge in the corner during development.
+  devIndicators: false,
   // Never ship source maps to the browser (they would expose the source code).
   productionBrowserSourceMaps: false,
   typescript: {
