@@ -8,7 +8,6 @@
 const { spawn } = require('child_process');
 const path = require('path');
 
-const isWindows = process.platform === 'win32';
 
 // ANSI color codes
 const colors = {
@@ -20,25 +19,24 @@ const colors = {
 
 console.log(`${colors.dim}Starting development servers...${colors.reset}\n`);
 
-// Frontend process (Next.js)
+// Frontend: the HTTPS gateway (serves Next.js in dev mode and relays /api)
+// process.execPath = this Node binary: no shell involved, nothing to escape.
 const frontend = spawn(
-  isWindows ? 'npx.cmd' : 'npx',
-  ['next', 'dev'],
+  process.execPath,
+  ['server.mjs'],
   {
     cwd: process.cwd(),
     stdio: ['inherit', 'pipe', 'pipe'],
-    shell: isWindows
   }
 );
 
 // Backend process (Express)
 const backend = spawn(
-  'node',
+  process.execPath,
   ['--watch', 'server.js'],
   {
     cwd: path.join(process.cwd(), 'backend'),
     stdio: ['inherit', 'pipe', 'pipe'],
-    shell: isWindows
   }
 );
 
@@ -91,5 +89,5 @@ backend.on('close', (code) => {
   process.exit(code);
 });
 
-console.log(`${colors.cyan}[FE]${colors.reset} Frontend starting on http://localhost:3000`);
-console.log(`${colors.yellow}[BE]${colors.reset} Backend starting on http://localhost:3001\n`);
+console.log(`${colors.cyan}[FE]${colors.reset} Gateway starting on https://localhost:${process.env.GATEWAY_PORT || 8443}`);
+console.log(`${colors.yellow}[BE]${colors.reset} API starting on http://127.0.0.1:3001 (loopback only)\n`);

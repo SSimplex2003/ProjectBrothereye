@@ -40,6 +40,8 @@ PG_DSN      = os.getenv("PG_DSN", "postgresql://postgres:mysecretpassword@localh
 PG_ENABLED  = bool(PG_DSN)
 N8N_URL     = os.getenv("N8N_URL", "http://localhost:5678/webhook/work-monitor")
 N8N_ENABLED = os.getenv("N8N_ENABLED", "0") == "1"
+# Minimum seconds between two n8n webhook batches per camera.
+SEND_EVERY_SEC = float(os.getenv("SEND_EVERY_SEC", "1.0"))
 
 JPEG_QUALITY = int(os.getenv("JPEG_QUALITY", "75"))
 # Frames wider than this are downscaled before AI processing, annotation and
@@ -48,9 +50,16 @@ PROCESS_WIDTH = int(os.getenv("PROCESS_WIDTH", "1280"))
 FPS_CAP      = float(os.getenv("STREAM_FPS", "30"))
 FRAME_SLEEP  = 1.0 / FPS_CAP
 
-HOST         = os.getenv("HOST", "0.0.0.0")
+# Loopback only: browsers never talk to the AI server directly. The dashboard
+# gateway reaches it on 127.0.0.1 and proves itself with AI_SERVER_TOKEN.
+HOST         = os.getenv("HOST", "127.0.0.1")
 PORT         = int(os.getenv("PORT", "5000"))
-CORS_ORIGINS = os.getenv("CORS_ORIGINS", "*")
+# Shared secret every request must carry in the X-BrotherEye-Token header.
+# The start scripts generate it (.secrets/brothereye.env); the server refuses
+# to start without one.
+AI_SERVER_TOKEN = os.getenv("AI_SERVER_TOKEN", "")
+# CORS is off unless explicitly configured (comma-separated origins).
+CORS_ORIGINS = [o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()]
 
 MAX_EVENTS       = 200
 RTSP_FORCE_TCP   = True

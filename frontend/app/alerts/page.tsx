@@ -4,17 +4,19 @@ import { useState, useMemo } from "react"
 import useSWR from "swr"
 import { Calendar, RefreshCw, AlertTriangle, Bell, CheckCircle2, Clock, Filter, Zap, UserX, Timer, Trophy, Coffee, Activity } from "lucide-react"
 import { PageHeader } from "@/components/page-header"
+import { useAuth } from "@/components/auth-provider"
+import { canHandleAlerts } from "@/lib/auth-client"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Badge } from "@/components/ui/badge"
-import { 
-  fetchAlerts, 
+import {
+  fetchAlerts,
   updateAlertStatus,
   recomputeAlerts,
-  type Alert 
+  type Alert
 } from "@/lib/api"
 
 const ALERT_TYPE_ICONS: Record<string, typeof AlertTriangle> = {
@@ -41,6 +43,10 @@ const STATUS_COLORS: Record<string, string> = {
 }
 
 export default function AlertsPage() {
+  const { user } = useAuth()
+  // Viewers read; only the organization's administrator changes anything.
+  // Every member handles alerts: change status and re-check.
+  const canAct = canHandleAlerts(user)
   const [selectedDate, setSelectedDate] = useState<string>(new Date().toISOString().split("T")[0])
   const [statusFilter, setStatusFilter] = useState<string>("all")
   const [typeFilter, setTypeFilter] = useState<string>("all")
@@ -109,9 +115,10 @@ export default function AlertsPage() {
           <RefreshCw className="h-4 w-4" />
           Refresh
         </Button>
-        <Button 
-          size="sm" 
-          onClick={handleRecompute} 
+        {canAct && (
+        <Button
+          size="sm"
+          onClick={handleRecompute}
           disabled={isRecomputing}
           className="gap-2"
         >
@@ -122,6 +129,7 @@ export default function AlertsPage() {
           )}
           Recompute Alerts
         </Button>
+        )}
       </PageHeader>
 
       <div className="p-8">
@@ -272,6 +280,7 @@ export default function AlertsPage() {
                             <Select
                               value={alert.status}
                               onValueChange={(value) => handleStatusChange(alert.id, value as Alert["status"])}
+                              disabled={!canAct}
                             >
                               <SelectTrigger className="w-32 h-8">
                                 <SelectValue />

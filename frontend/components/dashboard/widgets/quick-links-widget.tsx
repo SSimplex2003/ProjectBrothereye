@@ -6,12 +6,16 @@ import { Factory, Activity, Bell, Calendar, History, BarChart3, RotateCw, CheckC
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { fetchCurrentWorkers, fetchStations, fetchAlerts, fetchCycleTemplates, fetchCameras } from "@/lib/api"
 import { isStale } from "@/lib/utils"
+import { useAuth } from "@/components/auth-provider"
+import { canSeeCameras } from "@/lib/auth-client"
 
 export function QuickLinksWidget() {
   const { data: workers } = useSWR("workers-current", fetchCurrentWorkers, { refreshInterval: 5000 })
   const { data: stations } = useSWR("stations", fetchStations, { refreshInterval: 10000 })
   const { data: cycleTemplates } = useSWR("cycle-templates", () => fetchCycleTemplates())
-  const { data: cameras } = useSWR("cameras", fetchCameras)
+  const { user } = useAuth()
+  const showCameras = canSeeCameras(user)
+  const { data: cameras } = useSWR(showCameras ? "cameras" : null, fetchCameras)
   const today = new Date().toISOString().split("T")[0]
   const { data: alerts } = useSWR(`alerts-${today}`, () => fetchAlerts(today, "Open"), { refreshInterval: 10000 })
 
@@ -19,7 +23,7 @@ export function QuickLinksWidget() {
   const activeStations = stations?.filter(s => s.is_active).length || 0
   const openAlerts = alerts?.length || 0
 
-  const links = [
+  const allLinks = [
     {
       href: "/stations",
       icon: Factory,
@@ -94,6 +98,8 @@ export function QuickLinksWidget() {
       statColor: "text-muted-foreground",
     },
   ]
+  const links = allLinks.filter((l) => l.href !== "/cameras" || showCameras)
+
 
   return (
     <div className="grid gap-4 grid-cols-2 lg:grid-cols-4">

@@ -1,12 +1,13 @@
 "use client"
 
+import { apiFetch } from "@/lib/auth-client"
 import useSWR from "swr"
 import { Video } from "lucide-react"
 import { CameraTile } from "./camera-tile"
 import type { StreamCamera, CameraEvent } from "@/lib/stream-server"
 
 async function fetchAllEvents(): Promise<CameraEvent[]> {
-  const res = await fetch("/api/stream/events")
+  const res = await apiFetch("/api/stream/events")
   if (!res.ok) return []
   const data = await res.json()
   return data.events || []
@@ -19,9 +20,9 @@ interface CameraGridProps {
   emptyMessage?: string
 }
 
-export function CameraGrid({ 
-  cameras, 
-  onCameraClick, 
+export function CameraGrid({
+  cameras,
+  onCameraClick,
   onCameraDelete,
   emptyMessage = "No cameras added"
 }: CameraGridProps) {
@@ -40,7 +41,7 @@ export function CameraGrid({
 
   if (cameras.length === 0) {
     return (
-      <div className="flex flex-col items-center justify-center py-16 text-slate-500">
+      <div className="flex flex-col items-center justify-center py-16 text-muted-foreground">
         <Video className="h-16 w-16 mb-4 opacity-50" />
         <p className="text-lg font-medium">{emptyMessage}</p>
         <p className="text-sm mt-1">Use the Add Camera panel to get started</p>
@@ -56,7 +57,7 @@ export function CameraGrid({
           camera={camera}
           latestActivity={latestActivityByCamera.get(camera.id)}
           onClick={() => onCameraClick?.(camera)}
-          onDelete={() => onCameraDelete?.(camera.id)}
+          onDelete={onCameraDelete ? () => onCameraDelete(camera.id) : undefined}
         />
       ))}
     </div>

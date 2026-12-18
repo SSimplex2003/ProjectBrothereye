@@ -1,5 +1,7 @@
 "use client"
 
+import { apiFetch, canEdit } from "@/lib/auth-client"
+import { useAuth } from "@/components/auth-provider"
 import { use } from "react"
 import { useRouter } from "next/navigation"
 import useSWR from "swr"
@@ -25,30 +27,31 @@ import { Label } from "@/components/ui/label"
 import { getStreamUrl } from "@/lib/stream-server"
 import type { StreamCamera, CameraEvent } from "@/lib/stream-server"
 import { EditCameraDrawer } from "@/components/stream/edit-camera-drawer"
+import { CameraAccessGate } from "@/components/camera-access-gate"
 
 async function fetchCamera(id: string): Promise<StreamCamera> {
-  const res = await fetch(`/api/stream/cameras/${encodeURIComponent(id)}`)
+  const res = await apiFetch(`/api/stream/cameras/${encodeURIComponent(id)}`)
   if (!res.ok) throw new Error("Camera not found")
   const data = await res.json()
   return data.camera
 }
 
 async function fetchCameraEvents(id: string): Promise<CameraEvent[]> {
-  const res = await fetch(`/api/stream/events/${encodeURIComponent(id)}`)
+  const res = await apiFetch(`/api/stream/events/${encodeURIComponent(id)}`)
   if (!res.ok) throw new Error("Failed to fetch events")
   const data = await res.json()
   return data.events || []
 }
 
 async function deleteCamera(id: string): Promise<void> {
-  const res = await fetch(`/api/stream/cameras/${encodeURIComponent(id)}`, {
+  const res = await apiFetch(`/api/stream/cameras/${encodeURIComponent(id)}`, {
     method: "DELETE",
   })
   if (!res.ok) throw new Error("Failed to delete camera")
 }
 
 async function updateCamera(id: string, updates: { source?: string | number; label?: string }): Promise<StreamCamera> {
-  const res = await fetch(`/api/stream/cameras/${encodeURIComponent(id)}`, {
+  const res = await apiFetch(`/api/stream/cameras/${encodeURIComponent(id)}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(updates),
@@ -61,9 +64,12 @@ async function updateCamera(id: string, updates: { source?: string | number; lab
   return data.camera
 }
 
-export default function CameraDetailPage({ params }: { params: Promise<{ id: string }> }) {
+function CameraDetailPageInner({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params)
   const router = useRouter()
+  const { user } = useAuth()
+  // Viewers read; only the organization's administrator changes anything.
+  const editable = canEdit(user)
   const [copied, setCopied] = useState(false)
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
   const [isDeleting, setIsDeleting] = useState(false)
@@ -82,7 +88,7 @@ export default function CameraDetailPage({ params }: { params: Promise<{ id: str
     { refreshInterval: 3000 }
   )
 
-  const filteredEvents = completedOnly 
+  const filteredEvents = completedOnly
     ? (events?.filter(e => e.is_log === true) || [])
     : (events || [])
 
@@ -148,8 +154,8 @@ export default function CameraDetailPage({ params }: { params: Promise<{ id: str
 
   return (
     <div className="min-h-screen bg-background">
-      <PageHeader 
-        title={camera.label || camera.id} 
+      <PageHeader
+        title={camera.label || camera.id}
         description={`Camera ID: ${camera.id}`}
       >
         <Button variant="outline" onClick={() => router.push("/cameras")} className="gap-2 bg-transparent">
@@ -160,29 +166,33 @@ export default function CameraDetailPage({ params }: { params: Promise<{ id: str
           <RefreshCw className="h-4 w-4" />
           <span className="hidden sm:inline">Refresh</span>
         </Button>
-        <Button 
-          variant="outline" 
-          size="sm" 
-          className="gap-2 bg-transparent"
-          onClick={() => setShowEditDrawer(true)}
-        >
-          <Pencil className="h-4 w-4" />
-          <span className="hidden sm:inline">Edit</span>
-        </Button>
-        <Button 
-          variant="destructive" 
-          size="sm" 
-          className="gap-2"
-          onClick={() => setShowDeleteConfirm(true)}
-        >
-          <Trash2 className="h-4 w-4" />
-          <span className="hidden sm:inline">Remove</span>
-        </Button>
+        {editable && (
+          <>
+            <Button
+              variant="outline"
+              size="sm"
+              className="gap-2 bg-transparent"
+              onClick={() => setShowEditDrawer(true)}
+            >
+              <Pencil className="h-4 w-4" />
+              <span className="hidden sm:inline">Edit</span>
+            </Button>
+            <Button
+              variant="destructive"
+              size="sm"
+              className="gap-2"
+              onClick={() => setShowDeleteConfirm(true)}
+            >
+              <Trash2 className="h-4 w-4" />
+              <span className="hidden sm:inline">Remove</span>
+            </Button>
+          </>
+        )}
       </PageHeader>
 
       <div className="p-4 sm:p-6 lg:p-8 space-y-6">
         {/* Large Stream View */}
-        <div className="aspect-video w-full max-w-5xl mx-auto rounded-lg overflow-hidden border border-slate-700 bg-slate-900">
+        <div className="aspect-video w-full max-w-5xl mx-auto rounded-lg overflow-hidden border border-border bg-[#08090b]">
           <StreamImage
             src={streamUrl}
             alt={camera.label || camera.id}
@@ -220,12 +230,14 @@ export default function CameraDetailPage({ params }: { params: Promise<{ id: str
                 <code className="text-sm font-mono">{camera.id}</code>
               </div>
 
-              <div className="flex items-center justify-between">
-                <span className="text-sm text-muted-foreground">Source</span>
-                <code className="text-sm font-mono truncate max-w-[200px]" title={String(camera.source)}>
-                  {typeof camera.source === "number" ? `USB ${camera.source}` : camera.source}
-                </code>
-              </div>
+              {camera.source !== undefined && (
+                <div className="flex items-center justify-between">
+                  <span className="text-sm text-muted-foreground">Source</span>
+                  <code className="text-sm font-mono truncate max-w-[200px]" title={String(camera.source)}>
+                    {typeof camera.source === "number" ? `USB ${camera.source}` : camera.source}
+                  </code>
+                </div>
+              )}
 
               {camera.fps > 0 && (
                 <div className="flex items-center justify-between">
@@ -367,8 +379,8 @@ export default function CameraDetailPage({ params }: { params: Promise<{ id: str
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel disabled={isDeleting}>Cancel</AlertDialogCancel>
-            <AlertDialogAction 
-              onClick={handleDelete} 
+            <AlertDialogAction
+              onClick={handleDelete}
               disabled={isDeleting}
               className="bg-destructive hover:bg-destructive/90"
             >
@@ -386,5 +398,13 @@ export default function CameraDetailPage({ params }: { params: Promise<{ id: str
         onSubmit={handleUpdateCamera}
       />
     </div>
+  )
+}
+
+export default function CameraDetailPage(props: { params: Promise<{ id: string }> }) {
+  return (
+    <CameraAccessGate>
+      <CameraDetailPageInner {...props} />
+    </CameraAccessGate>
   )
 }

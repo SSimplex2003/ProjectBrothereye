@@ -1,5 +1,7 @@
 "use client"
 
+import { apiFetch, canEdit } from "@/lib/auth-client"
+import { useAuth } from "@/components/auth-provider"
 import { useState } from "react"
 import { useRouter } from "next/navigation"
 import useSWR from "swr"
@@ -10,16 +12,17 @@ import { CameraGrid } from "@/components/stream/camera-grid"
 import { AddCameraDrawer } from "@/components/stream/add-camera-drawer"
 import { ConnectionStatus } from "@/components/stream/connection-status"
 import type { StreamCamera, StreamCameraCreate } from "@/lib/stream-server"
+import { CameraAccessGate } from "@/components/camera-access-gate"
 
 async function fetchStreamCameras(): Promise<StreamCamera[]> {
-  const res = await fetch("/api/stream/cameras")
+  const res = await apiFetch("/api/stream/cameras")
   if (!res.ok) throw new Error("Failed to fetch cameras")
   const data = await res.json()
   return data.cameras || []
 }
 
 async function createCamera(camera: StreamCameraCreate): Promise<StreamCamera> {
-  const res = await fetch("/api/stream/cameras", {
+  const res = await apiFetch("/api/stream/cameras", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(camera),
@@ -33,7 +36,7 @@ async function createCamera(camera: StreamCameraCreate): Promise<StreamCamera> {
 }
 
 async function deleteCamera(id: string): Promise<void> {
-  const res = await fetch(`/api/stream/cameras/${encodeURIComponent(id)}`, {
+  const res = await apiFetch(`/api/stream/cameras/${encodeURIComponent(id)}`, {
     method: "DELETE",
   })
   if (!res.ok) {
@@ -42,8 +45,11 @@ async function deleteCamera(id: string): Promise<void> {
   }
 }
 
-export default function CamerasPage() {
+function CamerasPageInner() {
   const router = useRouter()
+  const { user } = useAuth()
+  // Viewers read; only the organization's administrator changes anything.
+  const editable = canEdit(user)
   const { data: cameras, error, isLoading, mutate } = useSWR(
     "stream-cameras",
     fetchStreamCameras,
@@ -72,24 +78,26 @@ export default function CamerasPage() {
 
   return (
     <div className="min-h-screen bg-background">
-      <PageHeader 
-        title="AI Camera Streams" 
+      <PageHeader
+        title="AI Camera Streams"
         description="Live AI-annotated camera feeds from the streaming server"
       >
         <ConnectionStatus className="hidden sm:flex" />
-        <Button 
-          variant="outline" 
-          size="sm" 
-          onClick={() => mutate()} 
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => mutate()}
           className="gap-2 bg-transparent"
         >
           <RefreshCw className="h-4 w-4" />
           <span className="hidden sm:inline">Refresh</span>
         </Button>
-        <Button size="sm" className="gap-2" onClick={() => setIsDrawerOpen(true)}>
-          <Plus className="h-4 w-4" />
-          <span className="hidden sm:inline">Add Camera</span>
-        </Button>
+        {editable && (
+          <Button size="sm" className="gap-2" onClick={() => setIsDrawerOpen(true)}>
+            <Plus className="h-4 w-4" />
+            <span className="hidden sm:inline">Add Camera</span>
+          </Button>
+        )}
       </PageHeader>
 
       <div className="p-4 sm:p-6 lg:p-8">
@@ -108,9 +116,9 @@ export default function CamerasPage() {
         {/* Error State */}
         {error && (
           <div className="rounded-lg border border-destructive/50 bg-destructive/10 p-4 text-destructive">
-            <p className="font-medium">Failed to connect to streaming server</p>
+            <p className="font-medium">Could not load your cameras</p>
             <p className="text-sm mt-1 opacity-80">
-              Make sure the Flask AI server is running and NEXT_PUBLIC_STREAM_SERVER is configured correctly.
+              The BrotherEye API did not answer. Check that it is running (start-all.ps1).
             </p>
           </div>
         )}
@@ -120,7 +128,7 @@ export default function CamerasPage() {
           <CameraGrid
             cameras={cameras}
             onCameraClick={handleCameraClick}
-            onCameraDelete={handleDeleteCamera}
+            onCameraDelete={editable ? handleDeleteCamera : undefined}
             emptyMessage="No cameras added"
           />
         )}
@@ -133,5 +141,13 @@ export default function CamerasPage() {
         onSubmit={handleAddCamera}
       />
     </div>
+  )
+}
+
+export default function CamerasPage() {
+  return (
+    <CameraAccessGate>
+      <CamerasPageInner />
+    </CameraAccessGate>
   )
 }

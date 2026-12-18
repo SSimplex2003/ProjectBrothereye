@@ -1,0 +1,240 @@
+# Training Guide
+
+There are two AI models that need to be trained on your specific dataset before
+they reach full accuracy.  The wrist-motion heuristic requires no training and
+works out of the box as a fallback.
+
+---
+
+## Model overview
+
+| Model | Purpose | Training time (CPU) | Input |
+|---|---|---|---|
+| **Tool Classifier** (YOLOv8n-cls) | Identifies which tool is in the worker's hand | ~15 min | Single frame crop of the hand region |
+| **Action Classifier** (YOLOv8n-cls) | Classifies the action from the full-body crop | ~15 min | Single frame crop of the whole person |
+
+Train the **Tool Classifier first** — the server can also use it to learn a
+workflow from a reference video (`/api/workflow/<id>/learn`).
+
+---
+
+## Dataset layout
+
+Videos go in `actions_dataset/` with one sub-folder per action class.
+Any video format supported by OpenCV works (`.mp4`, `.mov`, `.avi`, `.mkv`).
+
+```
+actions_dataset/
+    screwing/
+        clip1.mp4
+        clip2.mov
+        ...
+    cutting/
+        cut_demo.mp4
+    measure/
+        measure1.mp4
+        measure2.mp4
+    place_part/
+        assembly1.mp4
+        assembly2.mov
+```
+
+**Minimum:** 1 video per class.  **Recommended:** 5+ videos per class,
+especially for classes you want to detect reliably.  The `screwing` class
+currently has the most data and will be the most accurate.
+
+> Raw videos are **not** committed (see `.gitignore`, GitHub's 100 MB file
+> limit). The extracted crops in `actions_dataset/tool_crops/` and
+> `actions_dataset/action_crops/` are committed, so you can retrain without
+> the videos by skipping the collect steps. 10-bit ProRes clips can't be read
+> by OpenCV — convert them first, e.g.
+> `ffmpeg -i in.mov -c:v libx264 -crf 18 -pix_fmt yuv420p -an out.mp4`.
+
+### How the dataset is built
+
+* **Same crops as live inference.** Both the collect scripts and the camera
+  loop crop through `AI/brothereye/crops.py`, so the models see identical
+  input in training and production.
+* **Temporal train/val split.** The last 20 % of every clip is the val set,
+  with a 1 s gap before it. Random frame splits leak near-identical
+  neighbouring frames into val and report a meaningless ~100 % accuracy.
+  Val is still the same scene as train, so the live camera is the real test.
+* **Balanced classes.** Each class gets its own frame stride (aiming for
+  ~700 frames per class), and the train split is oversampled (`*_dup*.jpg`
+  copies) up to the largest class.
+* After training, a per-class confusion table on the val split is printed.
+
+### Honest accuracy: hold out whole videos
+
+The val score above is the same scene as train, so it says little about a new
+camera. `evaluate_holdout.py` holds out ~30 % of each class's *videos*, trains
+a throw-away model on the rest and scores it on the unseen clips (nothing in
+`AI/runs` is touched):
+
+```powershell
+.venv\Scripts\python.exe AI\training\evaluate_holdout.py tool
+.venv\Scripts\python.exe AI\training\evaluate_holdout.py action
+```
+
+Result with the current dataset (2026-11-19) — tail-split val is 100 %
+for both models, but on unseen videos:
+
+| Class | Videos | Tool model | Action model |
+|---|---|---|---|
+| cutting | 1 | 100 %* | 100 %* |
+| measure | 2 | 0 % (→ screwing) | 0 % (→ screwing) |
+| place_part | 2 | 49 % | 0 % (→ screwing) |
+| screwing | 14 | 93 % | 100 % |
+| **overall** | | **44 %** | **29 %** |
+
+\* only one video, so it can't be held out; this is the optimistic tail split.
+
+With 1–2 clips per class the models learn the *scene* of each clip rather
+than the action, and unfamiliar footage falls back to the class with the most
+variety (screwing). **More varied videos for cutting, measure and place_part
+(5–10 each, different people/angles/lighting) are what will fix this** — not
+more epochs. Re-run this script after adding them to measure progress.
+
+---
+
+## Step 1 — Extract hand crops
+
+This script uses YOLO pose to locate the worker's wrists in each video frame,
+crops a square region around the hands (where the tool is visible), and saves
+them into a labelled image dataset.
+
+```powershell
+.venv\Scripts\python.exe AI\training\collect_crops.py
+```
+
+Output in `actions_dataset/tool_crops/train/{class}/` and `…/val/{class}/`.
+
+You should see something like:
+
+```
+── screwing  (14 videos)
+  clip1.mp4
+    → 280 train  +  49 val
+  ...
+── cutting  (1 video)
+  cut_demo.mp4
+    → 34 train  +  6 val
+```
+
+If a class shows fewer than 30 crops, add more videos before training.
+
+---
+
+## Step 2 — Train the tool classifier
+
+Fine-tunes `yolov8n-cls.pt` on the crops extracted above.
+
+```powershell
+.venv\Scripts\python.exe AI\training\train_classifier.py
+```
+
+Training runs for up to 60 epochs with early stopping (patience = 15).
+On CPU this takes about 10–20 minutes.
+
+The best weights are saved to:
+```
+AI/runs/tool_classifier/weights/best.pt
+```
+
+At the end the script prints a per-class prediction check:
+```
+  screwing              → ['screwing', 'screwing', 'screwing']
+  cutting               → ['cutting', 'cutting', 'measure']
+  measure               → ['measure', 'measure', 'measure']
+  place_part            → ['place_part', 'place_part', 'place_part']
+```
+
+If a class is frequently misclassified, add more videos for it and re-run
+both steps.
+
+---
+
+## Step 3 — Train the action classifier (optional but recommended)
+
+The action classifier looks at the full-body crop and can catch actions that
+are ambiguous from the hand crop alone.
+
+```powershell
+.venv\Scripts\python.exe AI\training\collect_action_frames.py
+.venv\Scripts\python.exe AI\training\train_action_classifier.py
+```
+
+Training runs for up to 60 epochs with early stopping (patience = 15).  Best
+weights saved to:
+```
+AI/runs/action_classifier/weights/best.pt
+```
+
+The action classifier is optional.  If the checkpoint is not present the
+server runs with the tool classifier and wrist heuristic only.
+
+---
+
+## Step 4 — Start the server
+
+```powershell
+.\start-all.ps1
+```
+
+(or `.\start-prod.ps1` in production). The server automatically loads both trained models on startup and logs which
+models were found.
+
+---
+
+## Learning a workflow from a reference video
+
+Once the tool classifier is trained you can teach the server a production
+workflow by showing it a reference video instead of configuring steps manually.
+
+Run this on the server itself; the AI server only listens on 127.0.0.1 and needs its token
+(load it with `. .\ops\common.ps1; Import-BrotherEyeSecrets`):
+
+```powershell
+curl.exe -X POST http://127.0.0.1:5000/api/workflow/cam1/learn `
+     -H "X-BrotherEye-Token: $env:AI_SERVER_TOKEN" `
+     -H "Content-Type: application/json" `
+     -d '{"video_path": "C:/Videos/reference_cycle.mp4"}'
+```
+
+The server will:
+1. Watch the reference video frame by frame
+2. Run the tool classifier on each frame's hand region
+3. Group the frame labels into sustained segments
+4. Return the detected step sequence and configure the workflow tracker
+
+The learned steps are saved automatically and restored when the server restarts.
+
+---
+
+## Retraining after adding new videos
+
+Just re-run all four steps.  The scripts overwrite the previous output.
+
+```powershell
+.venv\Scripts\python.exe AI\training\collect_crops.py
+.venv\Scripts\python.exe AI\training\train_classifier.py
+.venv\Scripts\python.exe AI\training\collect_action_frames.py
+.venv\Scripts\python.exe AI\training\train_action_classifier.py
+```
+
+Then restart BrotherEye (Ctrl+C, then `.\start-all.ps1` or `.\start-prod.ps1` again).
+
+---
+
+## Tips for better accuracy
+
+- **More screwing videos are always better** — screwing is the primary detection
+  target so 10+ varied clips is ideal.
+- **Vary lighting and angle** — clip from above, side, and close-up all help.
+- **Keep clips to 5–30 seconds** — very long clips just get sampled more; they
+  don't add more variety.
+- **Class balance matters** — if `screwing` has 14 videos and `cutting` has 1,
+  the classifier will lean towards screwing.  The training script oversamples
+  minority classes automatically, but adding more real videos is always better.
+- **Close-up hand videos work well** — the tool is clearly visible even if YOLO
+  pose cannot find the full body.

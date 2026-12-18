@@ -2,11 +2,13 @@
 
 import { useState } from "react"
 import useSWR from "swr"
-import { 
-  Plus, RefreshCw, Trash2, Clock, Pencil, 
+import {
+  Plus, RefreshCw, Trash2, Clock, Pencil,
   RotateCw, ChevronRight, GripVertical, Save, Timer
 } from "lucide-react"
 import { PageHeader } from "@/components/page-header"
+import { useAuth } from "@/components/auth-provider"
+import { canEdit } from "@/lib/auth-client"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
@@ -15,8 +17,8 @@ import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { 
-  fetchCycleTemplates, 
+import {
+  fetchCycleTemplates,
   fetchCycleSteps,
   createCycleTemplate,
   updateCycleTemplate,
@@ -25,7 +27,7 @@ import {
   updateCycleStep,
   deleteCycleStep,
   type CycleTemplate,
-  type CycleStep 
+  type CycleStep
 } from "@/lib/api"
 
 const STATION_TYPES = ["Assembly", "Soldering", "Milling", "Packaging", "Inspection", "Other"]
@@ -38,8 +40,11 @@ interface StepData {
 }
 
 export default function CyclesPage() {
+  const { user } = useAuth()
+  // Viewers read; only the organization's administrator changes anything.
+  const editable = canEdit(user)
   const { data: templates, error, isLoading, mutate } = useSWR("cycle-templates", () => fetchCycleTemplates())
-  
+
   const [isCreateOpen, setIsCreateOpen] = useState(false)
   const [editingTemplate, setEditingTemplate] = useState<CycleTemplate | null>(null)
   const [editingSteps, setEditingSteps] = useState<StepData[]>([])
@@ -81,7 +86,7 @@ export default function CyclesPage() {
       const name = formData.get("name") as string
       const stationType = formData.get("station_type") as string
       const tolerance = parseInt(formData.get("tolerance") as string) || 10
-      
+
       // Collect steps from form
       const steps: StepData[] = []
       let i = 0
@@ -97,7 +102,7 @@ export default function CyclesPage() {
         }
         i++
       }
-      
+
       if (!name.trim()) {
         setFormError("Template name is required")
         return
@@ -112,7 +117,7 @@ export default function CyclesPage() {
         station_type: stationType,
         tolerance_percent: tolerance
       })
-      
+
       for (const step of steps) {
         await createCycleStep(template.id, {
           step_name: step.step_name,
@@ -120,7 +125,7 @@ export default function CyclesPage() {
           step_order: step.step_order
         })
       }
-      
+
       setIsCreateOpen(false)
       mutate()
     } catch (err) {
@@ -135,7 +140,7 @@ export default function CyclesPage() {
       const name = formData.get("name") as string
       const stationType = formData.get("station_type") as string
       const tolerance = parseInt(formData.get("tolerance") as string) || 10
-      
+
       // Collect steps from form
       const steps: StepData[] = []
       let i = 0
@@ -153,7 +158,7 @@ export default function CyclesPage() {
         }
         i++
       }
-      
+
       if (!name.trim()) {
         setFormError("Template name is required")
         return
@@ -162,25 +167,25 @@ export default function CyclesPage() {
         setFormError("At least one step is required")
         return
       }
-      
+
       await updateCycleTemplate(editingTemplate.id, {
         template_name: name,
         station_type: stationType,
         tolerance_percent: tolerance
       })
-      
+
       // Handle step updates
       const existingSteps = await fetchCycleSteps(editingTemplate.id)
       const existingIds = existingSteps.map(s => s.id)
       const currentIds = steps.filter(s => s.id).map(s => s.id!)
-      
+
       // Delete removed steps
       for (const existing of existingSteps) {
         if (!currentIds.includes(existing.id)) {
           await deleteCycleStep(existing.id)
         }
       }
-      
+
       // Update or create steps
       for (const step of steps) {
         if (step.id && existingIds.includes(step.id)) {
@@ -197,7 +202,7 @@ export default function CyclesPage() {
           })
         }
       }
-      
+
       setEditingTemplate(null)
       mutate()
       if (expandedTemplateId === editingTemplate.id) {
@@ -230,12 +235,14 @@ export default function CyclesPage() {
           Refresh
         </Button>
         <Dialog open={isCreateOpen} onOpenChange={setIsCreateOpen}>
-          <DialogTrigger asChild>
-            <Button size="sm" className="gap-2">
-              <Plus className="h-4 w-4" />
-              Create Template
-            </Button>
-          </DialogTrigger>
+          {editable && (
+            <DialogTrigger asChild>
+              <Button size="sm" className="gap-2">
+                <Plus className="h-4 w-4" />
+                Create Template
+              </Button>
+            </DialogTrigger>
+          )}
           <DialogContent className="max-w-xl">
             <CycleForm
               title="Create Cycle Template"
@@ -271,13 +278,13 @@ export default function CyclesPage() {
 
         <div className="grid gap-4">
           {templates?.map((template) => (
-            <Card 
-              key={template.id} 
+            <Card
+              key={template.id}
               className={`border-border bg-card transition-colors ${expandedTemplateId === template.id ? 'ring-1 ring-primary/50' : ''}`}
             >
               <CardHeader className="pb-2">
                 <div className="flex items-start justify-between">
-                  <div 
+                  <div
                     className="flex items-center gap-3 cursor-pointer flex-1"
                     onClick={() => setExpandedTemplateId(expandedTemplateId === template.id ? null : template.id)}
                   >
@@ -298,10 +305,10 @@ export default function CyclesPage() {
                       </CardDescription>
                     </div>
                   </div>
-                  <div className="flex items-center gap-1">
-                    <Button 
-                      variant="ghost" 
-                      size="icon" 
+                  <div className={editable ? "flex items-center gap-1" : "hidden"}>
+                    <Button
+                      variant="ghost"
+                      size="icon"
                       className="h-8 w-8"
                       onClick={(e) => {
                         e.stopPropagation()
@@ -310,9 +317,9 @@ export default function CyclesPage() {
                     >
                       <Pencil className="h-4 w-4" />
                     </Button>
-                    <Button 
-                      variant="ghost" 
-                      size="icon" 
+                    <Button
+                      variant="ghost"
+                      size="icon"
                       className="h-8 w-8 text-destructive hover:text-destructive"
                       onClick={(e) => {
                         e.stopPropagation()
@@ -324,7 +331,7 @@ export default function CyclesPage() {
                   </div>
                 </div>
               </CardHeader>
-              
+
               {expandedTemplateId === template.id && (
                 <CardContent className="pt-0">
                   <div className="rounded-lg border border-border mt-3">
@@ -419,9 +426,9 @@ function CycleForm({
   onCancel: () => void
 }) {
   const [stepCount, setStepCount] = useState(initialSteps.length || 1)
-  const [stepsData] = useState<StepData[]>(() => 
-    initialSteps.length > 0 
-      ? initialSteps 
+  const [stepsData] = useState<StepData[]>(() =>
+    initialSteps.length > 0
+      ? initialSteps
       : [{ step_name: "", expected_seconds: 10, step_order: 1 }]
   )
 
@@ -457,11 +464,11 @@ function CycleForm({
             {error}
           </div>
         )}
-        
+
         <div className="grid grid-cols-2 gap-4">
           <div className="col-span-2">
             <Label htmlFor="name">Template Name</Label>
-            <Input 
+            <Input
               id="name"
               name="name"
               defaultValue={template?.template_name || ""}
@@ -484,7 +491,7 @@ function CycleForm({
           </div>
           <div>
             <Label htmlFor="tolerance">Tolerance (%)</Label>
-            <Input 
+            <Input
               id="tolerance"
               name="tolerance"
               type="number"

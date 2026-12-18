@@ -46,7 +46,7 @@ export function EditCameraDrawer({ open, onOpenChange, camera, onSubmit }: EditC
   // Initialize form values when camera changes
   useEffect(() => {
     if (camera) {
-      setSourceType(detectSourceType(camera.source))
+      setSourceType(detectSourceType(camera.source ?? ""))
       setError("")
     }
   }, [camera])
@@ -94,7 +94,7 @@ export function EditCameraDrawer({ open, onOpenChange, camera, onSubmit }: EditC
 
   if (!camera) return null
 
-  const currentSource = String(camera.source)
+  const currentSource = String(camera.source ?? "")
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>

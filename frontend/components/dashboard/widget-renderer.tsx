@@ -7,6 +7,8 @@ import { LiveOperatorsWidget } from "./widgets/live-operators-widget"
 import { AlertsListWidget } from "./widgets/alerts-list-widget"
 import { CameraGridWidget } from "./widgets/camera-grid-widget"
 import { OperatorPieWidget } from "./widgets/operator-pie-widget"
+import { useAuth } from "@/components/auth-provider"
+import { canSeeCameras } from "@/lib/auth-client"
 
 interface WidgetRendererProps {
   widget: DashboardWidget
@@ -15,6 +17,7 @@ interface WidgetRendererProps {
 }
 
 export function WidgetRenderer({ widget, isEditMode, onConfigChange }: WidgetRendererProps) {
+  const { user } = useAuth()
   const handleConfigChange = (config: Record<string, unknown>) => {
     onConfigChange?.(widget.id, config)
   }
@@ -37,6 +40,13 @@ export function WidgetRenderer({ widget, isEditMode, onConfigChange }: WidgetRen
         />
       )
     case "camera_grid":
+      if (!canSeeCameras(user)) {
+        return (
+          <div className="flex h-full items-center justify-center p-4 text-center text-sm text-muted-foreground">
+            Cameras are shown only if your administrator allows it. You can ask for access on your Account page.
+          </div>
+        )
+      }
       return (
         <CameraGridWidget
           config={widget.config as { cameraIds?: number[]; columns?: number }}

@@ -14,9 +14,11 @@ import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { PageHeader } from "@/components/page-header"
-import { 
-  fetchStations, 
-  fetchCycleTemplates, 
+import { useAuth } from "@/components/auth-provider"
+import { canEdit, canHandleAlerts } from "@/lib/auth-client"
+import {
+  fetchStations,
+  fetchCycleTemplates,
   fetchCycleSteps,
   fetchPlanning,
   fetchActivity,
@@ -28,7 +30,7 @@ import {
   deleteCycleStep,
   updateStation,
   updateAlertStatus,
-  type Station, 
+  type Station,
   type CycleTemplate,
   type CycleStep,
   type Alert,
@@ -42,54 +44,57 @@ export default function StationDetailPage({ params }: { params: Promise<{ id: st
   const { id } = use(params)
   const stationId = parseInt(id)
   const router = useRouter()
+  const { user } = useAuth()
+  // Viewers read; only the organization's administrator changes anything.
+  const editable = canEdit(user)
   const [isFullscreen, setIsFullscreen] = useState(false)
 
   const { data: stations, mutate: mutateStations } = useSWR("stations", fetchStations)
   const station = stations?.find(s => s.id === stationId)
-  
+
   const { data: templates } = useSWR("cycle-templates", () => fetchCycleTemplates())
   const { data: steps, mutate: mutateSteps } = useSWR(
     station?.cycle_template_id ? `steps-${station.cycle_template_id}` : null,
     () => station?.cycle_template_id ? fetchCycleSteps(station.cycle_template_id) : Promise.resolve([])
   )
-  
+
   const today = new Date().toISOString().split("T")[0]
-  
+
   // Get shifts
   const { data: shifts } = useSWR("shifts", fetchShifts)
-  
+
   // Get current workers for presence status
   const { data: currentWorkers } = useSWR("workers-current", fetchCurrentWorkers, { refreshInterval: 5000 })
-  
+
   // Get today's planning to find assigned operator
   const { data: planning } = useSWR(
     station ? `planning-${today}` : null,
     () => fetchPlanning(today)
   )
-  
+
   // Get alerts for this station
   const { data: stationAlerts, mutate: mutateAlerts } = useSWR(
     station ? `alerts-station-${stationId}-${today}` : null,
     () => fetchAlerts(today),
     { refreshInterval: 30000 }
   )
-  
+
   // Filter alerts for this station only
   const relevantAlerts = useMemo(() => {
     return stationAlerts?.filter(a => a.station_id === stationId && a.status === "Open") || []
   }, [stationAlerts, stationId])
-  
+
   // Find all planning entries for this station (across all shifts)
   const stationPlans = useMemo(() => {
     return planning?.filter(p => p.station_id === stationId) || []
   }, [planning, stationId])
-  
+
   // Get current shift based on time
   const currentShiftId = useMemo(() => {
     if (!shifts) return null
     const now = new Date()
     const currentTime = now.toTimeString().slice(0, 5)
-    
+
     for (const shift of shifts) {
       const start = shift.start_time.slice(0, 5)
       const end = shift.end_time.slice(0, 5)
@@ -99,24 +104,24 @@ export default function StationDetailPage({ params }: { params: Promise<{ id: st
     }
     return null
   }, [shifts])
-  
+
   // Find the current plan based on current shift
   const currentPlan = stationPlans.find(p => p.shift_id === currentShiftId) || stationPlans[0]
   const assignedOperator = currentPlan?.worker_name || station?.expected_operator_name
-  
+
   // Get operator activity if we have an operator
   const { data: operatorActivity } = useSWR(
     assignedOperator ? `activity-${assignedOperator}-${today}` : null,
     () => assignedOperator ? fetchActivity(assignedOperator, today) : null
   )
-  
+
   // Get camera events if station has a camera
   const { data: cameraEvents } = useSWR<CameraEvent[]>(
     station?.camera_id ? `camera-events-station-${station.camera_id}` : null,
-    () => station?.camera_id ? fetchStreamEvents(station.camera_id.toString()) : null,
+    () => station?.camera_name ? fetchStreamEvents(station.camera_name) : null,
     { refreshInterval: 3000 }
   )
-  
+
   // Calculate operator stats
   const workingMinutes = operatorActivity?.filter(a => a.activity_type === "Working").reduce((sum, a) => sum + a.duration_minutes, 0) || 0
   const breakMinutes = operatorActivity?.filter(a => a.activity_type === "Break" || a.activity_type === "Idle").reduce((sum, a) => sum + a.duration_minutes, 0) || 0
@@ -286,14 +291,14 @@ export default function StationDetailPage({ params }: { params: Promise<{ id: st
                   const isCurrentShift = shift.id === currentShiftId
                   const workerPresence = plan?.worker_name && currentWorkers?.find(w => w.worker_name === plan.worker_name)
                   const isWorkerActive = workerPresence && !isStale(workerPresence.last_event_time)
-                  
+
                   return (
-                    <div 
+                    <div
                       key={shift.id}
                       className={`
                         flex items-center justify-between p-3 rounded-lg border
-                        ${isCurrentShift 
-                          ? "border-primary bg-primary/5" 
+                        ${isCurrentShift
+                          ? "border-primary bg-primary/5"
                           : "border-border bg-muted/30"
                         }
                       `}
@@ -382,12 +387,12 @@ export default function StationDetailPage({ params }: { params: Promise<{ id: st
             <CardContent>
               <div className="space-y-3">
                 {relevantAlerts.map(alert => (
-                  <div 
+                  <div
                     key={alert.id}
                     className={`
                       flex items-center justify-between p-3 rounded-lg border
-                      ${alert.severity === "Error" 
-                        ? "border-destructive/50 bg-destructive/10" 
+                      ${alert.severity === "Error"
+                        ? "border-destructive/50 bg-destructive/10"
                         : alert.severity === "Warning"
                           ? "border-status-break/50 bg-status-break/10"
                           : "border-status-idle/50 bg-status-idle/10"
@@ -409,7 +414,7 @@ export default function StationDetailPage({ params }: { params: Promise<{ id: st
                       </div>
                     </div>
                     <div className="flex items-center gap-2">
-                      <Badge 
+                      <Badge
                         className={
                           alert.severity === "Error" ? "bg-destructive/20 text-destructive" :
                           alert.severity === "Warning" ? "bg-status-break/20 text-status-break" :
@@ -418,9 +423,10 @@ export default function StationDetailPage({ params }: { params: Promise<{ id: st
                       >
                         {alert.severity}
                       </Badge>
-                      <Button 
-                        size="sm" 
-                        variant="outline" 
+                      {canHandleAlerts(user) && (
+                      <Button
+                        size="sm"
+                        variant="outline"
                         className="h-7 text-xs bg-transparent"
                         onClick={async () => {
                           await updateAlertStatus(alert.id, "Acknowledged")
@@ -429,6 +435,7 @@ export default function StationDetailPage({ params }: { params: Promise<{ id: st
                       >
                         Acknowledge
                       </Button>
+                      )}
                     </div>
                   </div>
                 ))}
@@ -467,7 +474,7 @@ export default function StationDetailPage({ params }: { params: Promise<{ id: st
                     </Button>
                   </Link>
                 </div>
-                
+
                 {/* Activity Stats */}
                 <div className="grid grid-cols-2 gap-4 pt-4 border-t border-border">
                   <div className="text-center p-3 rounded-lg bg-status-working/10">
@@ -514,8 +521,8 @@ export default function StationDetailPage({ params }: { params: Promise<{ id: st
                   <code className="flex-1 block p-2 bg-muted rounded text-xs text-foreground break-all">
                     {station.camera_stream_url || station.camera_stream_url_default || "Not configured"}
                   </code>
-                  <Button 
-                    variant="outline" 
+                  <Button
+                    variant="outline"
                     size="sm"
                     onClick={() => {
                       const url = station.camera_stream_url || station.camera_stream_url_default
@@ -662,9 +669,10 @@ export default function StationDetailPage({ params }: { params: Promise<{ id: st
             <div className="flex items-center gap-4">
               <div className="flex-1 max-w-sm">
                 <Label htmlFor="template">Assigned Template</Label>
-                <Select 
-                  value={station.cycle_template_id?.toString() || ""} 
+                <Select
+                  value={station.cycle_template_id?.toString() || ""}
                   onValueChange={handleTemplateChange}
+                  disabled={!editable}
                 >
                   <SelectTrigger className="mt-1">
                     <SelectValue placeholder="Select a template" />
@@ -727,7 +735,7 @@ export default function StationDetailPage({ params }: { params: Promise<{ id: st
                           )}
                         </TableCell>
                         <TableCell>
-                          <div className="flex items-center gap-1">
+                          <div className={editable ? "flex items-center gap-1" : "hidden"}>
                             {editingStepId === step.id ? (
                               <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => setEditingStepId(null)}>
                                 <X className="h-4 w-4" />
@@ -737,9 +745,9 @@ export default function StationDetailPage({ params }: { params: Promise<{ id: st
                                 <Pencil className="h-4 w-4" />
                               </Button>
                             )}
-                            <Button 
-                              variant="ghost" 
-                              size="icon" 
+                            <Button
+                              variant="ghost"
+                              size="icon"
                               className="h-7 w-7 text-destructive hover:text-destructive"
                               onClick={() => handleDeleteStep(step.id)}
                             >
@@ -751,7 +759,7 @@ export default function StationDetailPage({ params }: { params: Promise<{ id: st
                     ))}
 
                     {/* Add Step Row */}
-                    {isAddingStep ? (
+                    {!editable ? null : isAddingStep ? (
                       <TableRow className="border-border">
                         <TableCell className="text-muted-foreground">{(steps?.length || 0) + 1}</TableCell>
                         <TableCell>
@@ -785,9 +793,9 @@ export default function StationDetailPage({ params }: { params: Promise<{ id: st
                     ) : (
                       <TableRow className="border-border">
                         <TableCell colSpan={4}>
-                          <Button 
-                            variant="ghost" 
-                            size="sm" 
+                          <Button
+                            variant="ghost"
+                            size="sm"
                             className="gap-2 w-full justify-center"
                             onClick={() => setIsAddingStep(true)}
                           >
