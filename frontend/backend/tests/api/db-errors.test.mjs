@@ -5,7 +5,7 @@ import assert from "node:assert/strict"
 import { startApi, startDatabase, startFakeAi } from "../support/stack.mjs"
 import { Client } from "../support/client.mjs"
 
-const TABLES = ["cameras", "activity_logs", "activity_state", "stations", "shifts", "station_plan", "cycle_templates", "cycle_steps", "alerts", "dashboard_widgets"]
+const TABLES = ["cameras", "activity_logs", "activity_state", "operator_state_intervals", "operators", "monitoring_settings", "break_sessions", "camera_heartbeats", "technical_incidents", "stations", "shifts", "station_plan", "cycle_templates", "cycle_steps", "alerts", "dashboard_widgets"]
 let db, ai, api, admin
 const today = new Date().toISOString().slice(0, 10)
 
@@ -63,6 +63,23 @@ const CALLS = [
   ["DELETE", "/api/dashboard/widgets/1"],
   ["GET", "/api/stream/cameras"],
   ["GET", "/api/stream/health"],
+  ["GET", "/api/operators"],
+  ["POST", "/api/operators", { display_name: "Ana" }],
+  ["PATCH", "/api/operators/1", { display_name: "Ana" }],
+  ["DELETE", "/api/operators/1"],
+  ["GET", "/api/operators/1/summary"],
+  ["GET", "/api/operators/1/timeline"],
+  ["GET", "/api/operators/1/transitions"],
+  ["GET", "/api/operators/1/actions"],
+  ["GET", "/api/operators/1/breaks"],
+  ["POST", "/api/operators/1/breaks/start", {}],
+  ["POST", "/api/operators/1/breaks/end", {}],
+  ["POST", "/api/operators/1/check-out", {}],
+  ["POST", "/api/operators/1/corrections", { start_ts: "2026-01-01T08:00:00Z", end_ts: "2026-01-01T09:00:00Z", status: "IDLE", reason: "test" }],
+  ["PUT", "/api/breaks/1", { action: "reject" }],
+  ["GET", "/api/monitoring-settings"],
+  ["PUT", "/api/monitoring-settings", { idle_after_s: 20 }],
+  ["GET", "/api/system/health"],
 ]
 
 test("every data route fails closed with a plain 500", async () => {

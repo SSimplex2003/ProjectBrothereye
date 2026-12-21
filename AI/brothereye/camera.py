@@ -25,10 +25,16 @@ from brothereye.detection import (
     feather_mask, hands_height, head_direction,
     movement_speed, posture,
 )
+from brothereye.identity import IdentityResolver
+from brothereye.monitoring import CameraHealth, OperatorRegistry, Settings
 from brothereye.tracking import (
     ActionDurationTracker, OscillationCycleCounter,
     WorkflowTracker, load_workflow, save_workflow,
 )
+
+TRACK_DB_EVERY_S = 5.0
+CAMERA_DB_EVERY_S = 2.0
+TRACK_FORGET_S = 60.0
 
 log = logging.getLogger(__name__)
 
@@ -88,7 +94,13 @@ class CameraWorker:
                  workflow_steps: Optional[list] = None,
                  pg: Optional[PgWriter] = None,
                  n8n_session=None,
-                 event_log: Optional[deque] = None):
+                 event_log: Optional[deque] = None,
+                 registry: Optional[OperatorRegistry] = None,
+                 store=None,
+                 resolver: Optional[IdentityResolver] = None,
+                 org_id: Optional[int] = None,
+                 boot_id: str = "",
+                 model_version: str = ""):
 
         self.camera_id          = camera_id
         self.source             = source
@@ -101,6 +113,21 @@ class CameraWorker:
         self.pg                 = pg
         self.n8n_session        = n8n_session
         self.event_log          = event_log
+        # Operator monitoring: temporary track ids are attributed to registered
+        # operators by the resolver; evidence goes to the shared registry.
+        self.registry           = registry
+        self.store              = store
+        self.resolver           = resolver
+        self.org_id             = org_id
+        self.latency_ms: Optional[float] = None
+        self.boot_id            = boot_id
+        self.model_version      = model_version
+        self.health = (registry.camera(camera_id, org_id) if registry is not None
+                       else CameraHealth(camera_id, Settings.from_dict(None)))
+        self._track_first_seen: dict = {}
+        self._track_last_seen:  dict = {}
+        self._track_db_ts:      dict = {}
+        self._last_cam_db_ts    = 0.0
 
         self._jpeg      = None
         self._jpeg_seq  = 0
@@ -124,9 +151,6 @@ class CameraWorker:
         self._osc_counters:   dict = {}
         self._cycle_counts:   dict = {}
         self._last_centers:   dict = {}
-        self._worker_state:   dict = {}
-        self._track_to_op:    dict = {}
-        self._next_op       = [1]
         self._frame_count   = 0
         self._last_n8n_ts   = 0.0
         self._last_seg_boxes: list = []
@@ -179,6 +203,8 @@ class CameraWorker:
             "fps":        round(self.fps_actual, 1),
             "camera_fps": round(self.fps_camera, 1),
             "started_at": self.started_at,
+            "problem":    self.health.problem,
+            "latency_ms": round(self.latency_ms) if self.latency_ms is not None else None,
         }
 
     def set_workflow(self, steps: list, min_step_s: float = 3.0) -> None:
@@ -248,8 +274,15 @@ class CameraWorker:
             now = time.time()
             self.fps_camera = 0.9 * self.fps_camera + 0.1 / max(1e-6, now - last_t)
             last_t = now
+            try:
+                thumb = cv2.resize(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (32, 32),
+                                   interpolation=cv2.INTER_AREA)
+            except Exception:
+                thumb = None
+            self.health.frame(now, thumb)
             with self._frame_cond:
                 self._frame = frame
+                self._frame_ts = now
                 self._frame_seq += 1
                 self._frame_cond.notify_all()
 
@@ -269,6 +302,7 @@ class CameraWorker:
                 if self._stop_evt.is_set() or self._frame_seq == last_seq:
                     continue
                 frame, last_seq = self._frame, self._frame_seq
+                frame_ts = getattr(self, "_frame_ts", None)
 
             scale = 1.0
             if cfg.PROCESS_WIDTH and frame.shape[1] > cfg.PROCESS_WIDTH:
@@ -294,6 +328,15 @@ class CameraWorker:
             now = time.time()
             self.fps_actual = 0.9 * self.fps_actual + 0.1 / max(1e-6, now - last_t)
             last_t = now
+            if frame_ts is not None:
+                # capture -> annotated frame ready: the delay a prediction carries
+                lat = (now - frame_ts) * 1000.0
+                self.latency_ms = lat if self.latency_ms is None else 0.9 * self.latency_ms + 0.1 * lat
+            self.health.processed(now)
+            if self.store is not None and now - self._last_cam_db_ts >= CAMERA_DB_EVERY_S:
+                self._last_cam_db_ts = now
+                self.store.camera_heartbeat(self.camera_id, self.health.last_frame_ts,
+                                            now, self.health.problem, round(self.fps_actual, 1))
 
             if (cfg.N8N_ENABLED and self.n8n_session and events
                     and (time.time() - self._last_n8n_ts) >= cfg.SEND_EVERY_SEC):
@@ -306,6 +349,16 @@ class CameraWorker:
 
         log.info("[%s] Stopped", self.camera_id)
 
+    def _infer_every(self) -> tuple[int, int]:
+        """Per-organization inference cadence (tool, action), env/config defaults otherwise."""
+        if self.registry is not None and self.org_id is not None:
+            try:
+                st = self.registry.settings_for(self.org_id)
+                return max(1, int(st.tool_infer_every)), max(1, int(st.action_infer_every))
+            except Exception:
+                pass
+        return cfg.TOOL_INFER_EVERY, cfg.ACTION_INFER_EVERY
+
     def _process(self, frame: np.ndarray, scale: float = 1.0) -> tuple:
         h, w            = frame.shape[:2]
         self._frame_count += 1
@@ -315,6 +368,7 @@ class CameraWorker:
             zx, zy, zw, zh = 0, 0, w, h
         now             = time.time()
         now_iso         = datetime.now(timezone.utc).isoformat()
+        tool_every, action_every = self._infer_every()
 
         pose_results = self.pose_model.track(
             frame, persist=True, verbose=False,
@@ -345,15 +399,26 @@ class CameraWorker:
 
         all_events = []
 
+        # Only people inside the workstation zone can be attributed to its operator.
+        zone_ids = []
+        for person in people:
+            bx1, by1, bx2, by2 = person["bbox"]
+            pcx, pcy = (bx1 + bx2) / 2.0, (by1 + by2) / 2.0
+            # id -1 = detection the tracker has not assigned yet: never attributable.
+            if person["id"] >= 0 and (zx < pcx < zx + zw) and (zy < pcy < zy + zh):
+                zone_ids.append(person["id"])
+        attributions = self.resolver.resolve(zone_ids, now) if self.resolver else {}
+
         for person in people:
             tid             = person["id"]
             x1, y1, x2, y2 = person["bbox"]
             kpts            = person["kpts"]
 
-            if tid not in self._track_to_op:
-                self._track_to_op[tid] = f"{self.camera_id}_Op{self._next_op[0]}"
-                self._next_op[0] += 1
-            op_name = self._track_to_op[tid]
+            # Temporary track id ("T<id>") unless verified as a registered operator.
+            attr = attributions.get(tid)
+            op_name = attr.assignment.operator_name if attr else f"T{tid}"
+            self._track_first_seen.setdefault(tid, now)
+            self._track_last_seen[tid] = now
 
             if tid not in self._segmenters:
                 self._segmenters[tid] = ActionSegmenter()
@@ -395,7 +460,7 @@ class CameraWorker:
             if (self.tool_classifier is not None
                     and hand_crop is not None
                     and hand_crop.size > 0
-                    and self._frame_count % cfg.TOOL_INFER_EVERY == 0):
+                    and self._frame_count % tool_every == 0):
                 try:
                     tool_label, tool_conf = self.tool_classifier.predict(hand_crop)
                 except Exception:
@@ -410,7 +475,7 @@ class CameraWorker:
             if (self.action_classifier is not None
                     and person_crop is not None
                     and person_crop.size > 0
-                    and self._frame_count % cfg.ACTION_INFER_EVERY == 0):
+                    and self._frame_count % action_every == 0):
                 try:
                     action_label, action_conf = self.action_classifier.predict(person_crop)
                 except Exception:
@@ -422,11 +487,29 @@ class CameraWorker:
                 action, conf = self._screw_detector.fuse(
                     motion_label, motion_conf, action_label, action_conf)
 
+            heuristic = False
             if action in ("unknown",):
                 action = fallback_label(
                     head_direction(kpts_n), hands_height(kpts_n),
                     posture(kpts_n), speed, in_zone)
                 conf = 0.55
+                heuristic = True
+
+            # Posture heuristics are a display hint only: they are never evidence
+            # of work (the old code counted "visible" as "working").
+            if attr is not None and self.registry is not None:
+                a = attr.assignment
+                shift = ((a.shift_start, a.shift_end)
+                         if a.shift_start is not None and a.shift_end is not None else None)
+                self.registry.observe(a.operator_id, a.org_id, now,
+                                      None if heuristic else action, float(conf),
+                                      self.camera_id, a.station_id, shift)
+            if self.store is not None and now - self._track_db_ts.get(tid, 0.0) >= TRACK_DB_EVERY_S:
+                self._track_db_ts[tid] = now
+                self.store.track_seen(
+                    self.camera_id, f"{self.boot_id}:{tid}", self._track_first_seen[tid], now,
+                    attr.assignment.operator_id if attr else None,
+                    attr.method if attr else None, attr.confidence if attr else None)
 
             dur_tracker = self._dur_trackers.setdefault(
                 tid, ActionDurationTracker(min_duration_s=3.0, end_gap_s=1.5))
@@ -472,7 +555,6 @@ class CameraWorker:
                     log.info("[%s] %s", self.camera_id, wf_ev["type"])
 
             finished, active = self._segmenters[tid].update(action, float(conf), now)
-            self._pg_track(op_name, action, now_iso)
 
             ev = {"camera_id": self.camera_id, "worker_name": op_name,
                   "activity_type": action, "confidence": round(float(conf), 3),
@@ -481,13 +563,11 @@ class CameraWorker:
             if self.event_log is not None:
                 self.event_log.append(ev)
 
-            if finished and self.pg:
-                start_iso = datetime.fromtimestamp(
-                    finished["start_ts"], tz=timezone.utc).isoformat()
-                self.pg.insert_activity(
-                    op_name, finished["label"],
-                    round(finished["duration_s"] / 60.0, 2),
-                    start_iso, now_iso)
+            if finished and self.store is not None:
+                self.store.recognized_action(
+                    self.camera_id, attr.assignment.operator_id if attr else None,
+                    f"{self.boot_id}:{tid}", finished["label"], finished["start_ts"],
+                    finished["end_ts"], None, self.model_version)
 
             colour  = cfg.ACTION_COLOURS.get(action, cfg.DEFAULT_COLOUR)
             cv2.rectangle(frame,
@@ -501,27 +581,17 @@ class CameraWorker:
                         (int(x1), max(20, int(y1) - 10)),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 2)
 
+        if self._frame_count % 300 == 0:
+            self._forget_tracks(now)
         return frame, all_events
 
-    def _pg_track(self, op_name: str, action: str, now_iso: str) -> None:
-        if self.pg is None:
-            return
-        state = self._worker_state.get(op_name)
-        if state is None:
-            self._worker_state[op_name] = {"activity": action, "start": now_iso}
-            self.pg.upsert_state(op_name, action, now_iso, now_iso)
-            return
-        if state["activity"] == action:
-            self.pg.upsert_state(op_name, action, state["start"], now_iso)
-            return
-        start_dt = datetime.fromisoformat(state["start"])
-        end_dt   = datetime.fromisoformat(now_iso)
-        dur_min  = max(0.0, (end_dt - start_dt).total_seconds() / 60.0)
-        self.pg.insert_activity(
-            op_name, state["activity"], round(dur_min, 2),
-            state["start"], now_iso)
-        self._worker_state[op_name] = {"activity": action, "start": now_iso}
-        self.pg.upsert_state(op_name, action, now_iso, now_iso)
+    def _forget_tracks(self, now: float) -> None:
+        """Drop per-track state of tracks gone for a while (bounded memory)."""
+        for tid in [t for t, ts in self._track_last_seen.items() if now - ts > TRACK_FORGET_S]:
+            for d in (self._track_last_seen, self._track_first_seen, self._track_db_ts,
+                      self._segmenters, self._dur_trackers, self._osc_counters,
+                      self._wrist_trackers):
+                d.pop(tid, None)
 
 
 def _kpt(kpts, idx):

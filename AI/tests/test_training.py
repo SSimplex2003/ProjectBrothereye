@@ -110,12 +110,13 @@ def test_train_and_evaluate(dataset, monkeypatch, capsys):
     assert "Weights not found" in capsys.readouterr().out
     tc.train(crop_dir, "tool_classifier", 128, "t", "c", keep_crops=True)
     out = capsys.readouterr().out
-    assert "overall:" in out and crop_dir.exists()
+    assert "overall:" in out and "macro F1" in out and crop_dir.exists()
     tc.train(crop_dir, "tool_classifier", 128, "t", "c")
     assert not crop_dir.exists(), "crops deleted unless keep_crops"
     (dataset / "emptyval" / "a").mkdir(parents=True)
-    tc.evaluate(Path("w.pt"), dataset / "emptyval", ["a"])
-    assert "n/a" in capsys.readouterr().out
+    rep = dataset / "report.json"
+    assert tc.evaluate(Path("w.pt"), dataset / "emptyval", ["a"], report=rep)["accuracy"] is None
+    assert "n/a" in capsys.readouterr().out and rep.exists()
 
 
 def test_train_entry_points(monkeypatch):
@@ -142,7 +143,7 @@ def test_evaluate_holdout(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(eh, "ROOT", tmp_path)
     trained = {}
     monkeypatch.setattr(ultralytics.YOLO, "train", lambda self, **kw: trained.update(kw))
-    monkeypatch.setattr(eh, "evaluate", lambda w, v, c: trained.update(classes=c))
+    monkeypatch.setattr(eh, "evaluate", lambda w, v, c, report=None: trained.update(classes=c))
     monkeypatch.setattr(sys, "argv", ["evaluate_holdout.py", "tool", "--epochs", "1"])
     eh.main()
     out = tmp_path / "actions_dataset" / "_holdout_tool"
@@ -157,3 +158,17 @@ def test_evaluate_holdout(tmp_path, monkeypatch, capsys):
 @pytest.mark.parametrize("script", ["collect_crops", "collect_action_frames", "train_classifier", "train_action_classifier", "evaluate_holdout"])
 def test_scripts_do_nothing_on_import(script):
     runpy.run_path(str(TRAINING / f"{script}.py"), run_name="imported")
+
+
+def test_metrics_per_class_and_macro():
+    import train_common as tc
+    conf = {"a": {"a": 8, "b": 2, "c": 0}, "b": {"a": 1, "b": 9, "c": 0}, "c": {"a": 0, "b": 0, "c": 0}}
+    m = tc.metrics(conf, ["a", "b", "c"])
+    assert m["images"] == 20 and m["accuracy"] == 0.85
+    assert m["per_class"]["a"]["recall"] == 0.8 and round(m["per_class"]["a"]["precision"], 3) == 0.889
+    assert m["per_class"]["a"]["fnr"] == 0.2 and m["per_class"]["b"]["fpr"] == 0.2
+    assert m["per_class"]["c"]["recall"] is None and m["per_class"]["c"]["f1"] is None
+    assert round(m["balanced_accuracy"], 3) == 0.85 and round(m["macro_f1"], 3) == 0.85
+    z = tc.metrics({"a": {"a": 0, "b": 0}, "b": {"a": 3, "b": 0}}, ["a", "b"])
+    assert z["per_class"]["a"]["f1"] is None and z["per_class"]["b"]["f1"] == 0.0
+    assert tc.metrics({"a": {"a": 0}}, ["a"])["accuracy"] is None

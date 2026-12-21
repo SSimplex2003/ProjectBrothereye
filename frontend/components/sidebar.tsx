@@ -5,7 +5,7 @@ import { useTheme } from "@/components/theme-provider"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 import { Wordmark } from "@/components/brand"
-import { Activity, History, LayoutDashboard, Factory, Calendar, Bell, Video, Moon, Sun, RotateCw, Menu, X, UserRound, Users, LogOut } from "lucide-react"
+import { Activity, History, LayoutDashboard, Factory, Calendar, Bell, Video, Moon, Sun, RotateCw, Menu, X, UserRound, Users, LogOut, UserCheck, SlidersHorizontal } from "lucide-react"
 import { useAuth } from "@/components/auth-provider"
 import { ROLE_LABEL, canSeeCameras } from "@/lib/auth-client"
 import { Button } from "@/components/ui/button"
@@ -14,12 +14,14 @@ import { useEffect, useState } from "react"
 const navItems = [
   // grouped visually below: monitor / configure / review
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
+  { href: "/operators", label: "Operators", icon: UserCheck },
   { href: "/live", label: "Live Operators", icon: Activity },
   { href: "/alerts", label: "Alerts", icon: Bell },
   { href: "/stations", label: "Stations", icon: Factory },
   { href: "/cameras", label: "AI Cameras", icon: Video },
   { href: "/planning", label: "Planning", icon: Calendar },
   { href: "/cycles", label: "Cycle Templates", icon: RotateCw },
+  { href: "/settings/monitoring", label: "Monitoring", icon: SlidersHorizontal },
   { href: "/history", label: "History & Summary", icon: History },
 ]
 
@@ -83,15 +85,15 @@ export function Sidebar() {
           </div>
           <nav className="flex-1 overflow-y-auto px-3 py-4" aria-label="Main">
             <p className="label-mono px-3 pb-2">Monitor</p>
-            {navItems.slice(0, 3).map((item) => (
+            {navItems.slice(0, 4).map((item) => (
               <NavLink key={item.href} {...item} pathname={pathname} />
             ))}
             <p className="label-mono px-3 pb-2 pt-5">Configure</p>
-            {navItems.slice(3, 7).filter((item) => item.href !== "/cameras" || canSeeCameras(user)).map((item) => (
+            {navItems.slice(4, 9).filter((item) => item.href !== "/cameras" || canSeeCameras(user)).map((item) => (
               <NavLink key={item.href} {...item} pathname={pathname} />
             ))}
             <p className="label-mono px-3 pb-2 pt-5">Review</p>
-            {navItems.slice(7).map((item) => (
+            {navItems.slice(9).map((item) => (
               <NavLink key={item.href} {...item} pathname={pathname} />
             ))}
             <p className="label-mono px-3 pb-2 pt-5">You</p>

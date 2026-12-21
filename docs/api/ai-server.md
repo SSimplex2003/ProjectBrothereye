@@ -48,9 +48,23 @@ Single JPEG frame from a camera (most recent processed frame).
   "cameras_connected": 2,
   "db_enabled": true,
   "tool_classifier": true,
-  "action_classifier": false
+  "action_classifier": false,
+  "db_ok": true,
+  "camera_problems": {"camera-1": "camera_offline"},
+  "resources": {"cpu_percent": 38.5, "memory_mb": null,
+                "gpu": {"name": "NVIDIA GeForce RTX 2060", "memory_allocated_mb": 812.4,
+                        "memory_reserved_mb": 1024.0, "utilization_percent": null}},
+  "cameras": [{"id": "camera-1", "fps": 17.9, "latency_ms": 142, "problem": null}]
 }
 ```
+`memory_mb` needs the optional `psutil` package, GPU utilisation the optional
+`pynvml`; without them the fields are `null`. `latency_ms` is the smoothed
+time from frame capture to finished result.
+
+### `GET /api/monitoring`
+Live operator state machine snapshot: one entry per registered operator the AI currently attributes
+(`operator_id`, `status`, `since`, `last_action`, `confidence`, `last_seen`, `last_work`, `camera_id`).
+Temporary tracker ids are never listed as operators.
 
 ---
 
@@ -244,8 +258,18 @@ Lists all available endpoints as JSON.
 
 ## Postgres tables
 
-The server writes to four tables.  Run these `CREATE TABLE` statements once
-before starting the server with `PG_DSN` set.
+The operator-monitoring tables (`operators`, `operator_state_intervals`,
+`operator_state_transitions`, `recognized_actions`, `tracking_identities`,
+`break_sessions`, `camera_heartbeats`, `technical_incidents`,
+`monitoring_settings`, new `alerts` columns) and the functions
+`be_operator_transition()` / `be_recover_open_intervals()` come from the
+backend migration `frontend/scripts/009_operator_monitoring.sql`
+(`node scripts/run-migrations.js`). The AI calls `be_recover_open_intervals()`
+at start-up to close intervals left open by a crash at their last evidence.
+
+The legacy tables below are kept for history and cycle counting. Since the
+overhaul the AI writes only `cycle_logs` and `workflow_cycles`;
+`activity_state` and `activity_logs` are no longer written.
 
 ```sql
 CREATE TABLE IF NOT EXISTS activity_state (

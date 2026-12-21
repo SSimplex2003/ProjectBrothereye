@@ -64,6 +64,53 @@ currently has the most data and will be the most accurate.
   copies) up to the largest class.
 * After training, a per-class confusion table on the val split is printed.
 
+### Dataset manifest (sources, licences, recordings)
+
+`AI/training/manifest.csv` lists every training video: action, `recording_id`,
+`operator_id`, `source_url`, `licence`, recording conditions, duration, fps,
+SHA-256, `verified` and notes. It is committed; the videos are not.
+
+```powershell
+.venv\Scripts\python.exe -I AI\training\manifest.py          # add new videos, print the report
+.venv\Scripts\python.exe -I AI\training\manifest.py --check  # report only; exit 1 if an action is short
+```
+
+* Re-running keeps every column you filled in by hand and marks deleted videos `missing`.
+* `recording_id` groups clips cut from **one recording**: they count as one training
+  video. The script suggests it from the file name (stock clips that differ only in their
+  trailing timestamp get the same id); check it and set `verified` to `yes`.
+* The report counts **distinct recordings** per action against the target of 20 and lists
+  videos without a licence and identical files.
+* `manifest.split_by_group()` makes a train/test split that never puts the same recording
+  or the same operator on both sides. Use it for every evaluation that is reported.
+
+Report on 2026-12-21 (not yet hand-verified):
+
+| Action | Videos | Distinct recordings (suggested) | Target |
+|---|---|---|---|
+| cutting | 1 | 1 | 20 |
+| measure | 2 | 2 | 20 |
+| milling | 0 | 0 | 20 |
+| place_part | 2 | 2 | 20 |
+| screwing | 14 | 12 | 20 |
+
+No action meets the 20-recordings target, and no licence is recorded yet.
+
+### Adding videos or a new action
+
+1. Put the video in `actions_dataset/<action>/` (a new folder = a new action).
+2. Run `manifest.py`, then fill in source, licence, recording, operator and conditions,
+   and set `verified` to `yes` once someone has watched the clip and confirmed the label.
+   Only use footage whose licence allows training; record consent for plant footage.
+3. To fix a wrong label, move the file to the right folder and run `manifest.py` again.
+4. Add the action to `work_actions` or `nonwork_actions` in Settings → Monitoring,
+   otherwise it is treated as uncertain.
+5. Retrain (below), run `evaluate_holdout.py`, and deploy only if the hold-out metrics
+   did not get worse. Keep `holdout_report.json` next to the weights as the record of that
+   model version.
+
+Never add AI predictions as training labels without a person checking them.
+
 ### Honest accuracy: hold out whole videos
 
 The val score above is the same scene as train, so it says little about a new
@@ -88,6 +135,12 @@ for both models, but on unseen videos:
 | **overall** | | **44 %** | **29 %** |
 
 \* only one video, so it can't be held out; this is the optimistic tail split.
+
+Since 2026-12-21 the evaluation also prints, and saves to
+`actions_dataset/_holdout_<kind>/holdout_report.json`: balanced accuracy, per-class
+precision / recall / F1, false-positive and false-negative rates, macro F1, the
+confusion matrix and ms per image. The project target is ≥ 90 % accuracy and macro F1
+on unseen recordings, which needs the dataset above first.
 
 With 1–2 clips per class the models learn the *scene* of each clip rather
 than the action, and unfamiliar footage falls back to the class with the most

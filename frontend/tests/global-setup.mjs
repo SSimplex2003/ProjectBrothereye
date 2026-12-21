@@ -56,6 +56,30 @@ export default async function setup({ provide }) {
       ('Bo', 'break', NOW() - INTERVAL '19 minutes', NOW() - INTERVAL '5 minutes', 14, $1)`,
     [org],
   )
+  // Registered operators with status intervals, written the way the AI server writes them.
+  const ops = {}
+  for (const name of ["Ana", "Bo"]) ops[name] = (await admin.req("POST", "/api/operators", { display_name: name })).data.id
+  const tr = (op, status, sql, source = "ai", action = null) =>
+    db.db.query(`SELECT * FROM be_operator_transition($1, $2, ${sql}, $3, 'seed', 0.9, $4, 'o${org}_Line1', NULL, 'seed')`, [op, status, source, action])
+  await tr(ops.Ana, "WORKING", "NOW() - INTERVAL '90 minutes'", "ai", "screwing")
+  await tr(ops.Ana, "IDLE", "NOW() - INTERVAL '60 minutes'")
+  await tr(ops.Ana, "WORKING", "NOW() - INTERVAL '40 minutes'", "ai", "screwing")
+  await tr(ops.Ana, "WORKING", "NOW()", "ai", "screwing")
+  await tr(ops.Bo, "WORKING", "NOW() - INTERVAL '50 minutes'", "ai", "cutting")
+  await tr(ops.Bo, "ON_BREAK", "NOW() - INTERVAL '19 minutes'", "manual")
+  await db.db.query(
+    `INSERT INTO break_sessions (organization_id, operator_id, break_type, origin, confirmation_status, start_ts, end_ts) VALUES
+      ($1, $2, 'unscheduled', 'manual', 'confirmed', NOW() - INTERVAL '19 minutes', NULL),
+      ($1, $3, 'unscheduled', 'ai_suggested', 'suggested', NOW() - INTERVAL '58 minutes', NOW() - INTERVAL '50 minutes')`,
+    [org, ops.Bo, ops.Ana],
+  )
+  await db.db.query(
+    `INSERT INTO alerts (plan_date, alert_type, severity, message, status, organization_id, category, operator_id, operator_status,
+       last_action, last_action_ts, inactivity_start_ts, detected_at, duration_s, dedupe_key, worker_name)
+     VALUES (CURRENT_DATE, 'OperatorInactive', 'Low', 'Ana: no recognised work for 5 min', 'Open', $1, 'operator', $2, 'IDLE',
+       'screwing', NOW() - INTERVAL '60 minutes', NOW() - INTERVAL '60 minutes', NOW() - INTERVAL '55 minutes', 300, $3, 'Ana')`,
+    [org, ops.Ana, `inactivity:${ops.Ana}`],
+  )
   await db.db.query(
     `INSERT INTO activity_state (worker_name, last_activity, last_start_time, last_seen_time, organization_id) VALUES
       ('Ana', 'working', NOW() - INTERVAL '40 minutes', NOW(), $1),
@@ -83,7 +107,7 @@ export default async function setup({ provide }) {
 
   provide("apiBase", api.base)
   provide("password", PASSWORD)
-  provide("seed", { org, today, stationIds: stations.map((s) => s.id), viewerId: viewer.user.id, watcherId: watcher.user.id })
+  provide("seed", { org, today, stationIds: stations.map((s) => s.id), viewerId: viewer.user.id, watcherId: watcher.user.id, operatorIds: ops })
 
   return async () => {
     await api.stop()

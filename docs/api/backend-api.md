@@ -118,6 +118,9 @@ token.
 | Planning | `GET /api/planning?date=`; *write*: `POST /api/planning`, `POST /api/planning/import-csv[?dry_run=1]` (see below), `DELETE /api/planning/:id` |
 | Cycle templates | `GET /api/cycle-templates[?station_type=]`, `GET /api/cycle-templates/:id/steps`; *write*: `POST /api/cycle-templates`, `PUT /api/cycle-templates/:id`, `DELETE /api/cycle-templates/:id`, `POST /api/cycle-templates/:id/steps`, `PUT /api/cycle-steps/:id`, `DELETE /api/cycle-steps/:id` |
 | Alerts | `GET /api/alerts?date=&status=`; *write*: `POST /api/alerts`, `PUT /api/alerts/:id/status`, `POST /api/alerts/recompute` |
+| Operators (registered people) | `GET /api/operators[?include_archived=1]`, `GET /api/operators/:id/summary\|timeline\|transitions\|actions?date=`, `GET /api/operators/:id/breaks`; *write*: `POST /api/operators` (409 on duplicate name), `PATCH /api/operators/:id`, `DELETE /api/operators/:id[?erase=1]`, `POST /api/operators/:id/breaks/start\|breaks/end\|check-in\|check-out`, `PUT /api/breaks/:id` `{action: confirm\|reject}`, `POST /api/operators/:id/corrections`. Totals come from status intervals: `active + idle + break + away + unknown = elapsed`. See [docs/ai/overhaul.md](../ai/overhaul.md). |
+| Monitoring settings | `GET /api/monitoring-settings`; *write*: `PUT /api/monitoring-settings` (see [docs/ai/monitoring-settings.md](../ai/monitoring-settings.md)) |
+| System health | `GET /api/system/health` (camera heartbeats, open technical incidents) |
 | Dashboard widgets (own only) | `GET /api/dashboard/widgets`; *write*: `POST /api/dashboard/widgets`, `PUT /api/dashboard/widgets/bulk-reorder`, `PUT /api/dashboard/widgets/:id`, `DELETE /api/dashboard/widgets/:id` |
 
 The dashboard's typed client for these routes is `frontend/lib/api.ts`. It also contains functions for

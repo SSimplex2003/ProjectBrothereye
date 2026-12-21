@@ -7,7 +7,7 @@ import { AuthProvider } from "@/components/auth-provider"
 import { Toaster } from "@/components/ui/toaster"
 import { setCsrfToken } from "@/lib/auth-client"
 
-export const seed = inject("seed") as { org: number; today: string; stationIds: number[]; viewerId: number; watcherId: number }
+export const seed = inject("seed") as { org: number; today: string; stationIds: number[]; viewerId: number; watcherId: number; operatorIds: Record<string, number> }
 const PASSWORD = inject("password") as string
 export const ACCOUNTS = { admin: "admin@acme.test", viewer: "viewer@acme.test", watcher: "watcher@acme.test" } as const
 

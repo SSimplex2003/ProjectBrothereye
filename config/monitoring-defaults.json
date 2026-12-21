@@ -1,0 +1,39 @@
+{
+  "idle_after_s": 15,
+  "work_confirm_n": 3,
+  "work_confirm_window_s": 1.0,
+  "tracking_lost_after_s": 3,
+  "away_after_s": 60,
+  "max_prediction_age_s": 5,
+  "camera_timeout_s": 5,
+  "camera_frozen_s": 10,
+  "min_action_confidence": 0.6,
+  "min_identity_confidence": 0.85,
+  "assignment_identity_confidence": 0.9,
+  "work_actions": [
+    "screwing",
+    "cutting",
+    "measure",
+    "milling",
+    "place_part"
+  ],
+  "nonwork_actions": [
+    "idle",
+    "moving"
+  ],
+  "inactivity_alert_after_s": 300,
+  "inactivity_alert_severity": "Low",
+  "technical_alert_severity": "Medium",
+  "suppress_alerts_on_break": true,
+  "suppress_alerts_outside_shift": true,
+  "notify_inactivity": false,
+  "notify_technical": true,
+  "break_suggest_after_s": 300,
+  "shift_grace_s": 900,
+  "expected_break_minutes": 30,
+  "scheduled_breaks": [],
+  "timezone": "UTC",
+  "data_retention_days": 180,
+  "action_infer_every": 8,
+  "tool_infer_every": 4
+}
