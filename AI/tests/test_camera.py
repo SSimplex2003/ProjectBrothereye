@@ -87,8 +87,10 @@ def test_process_full_pipeline(monkeypatch):
     for _ in range(120):
         out, events = w._process(frame.copy(), scale=1.0)
     assert out.shape == frame.shape
-    assert {e["worker_name"] for e in events} == {"cam1_Op1", "cam1_Op2"}
-    assert pg.upsert_state.called and pg.insert_activity.called and pg.insert_cycle.called
+    # Track ids stay temporary ("T<id>"): the AI never invents permanent operators.
+    assert {e["worker_name"] for e in events} == {"T1", "T2"}
+    assert pg.insert_cycle.called
+    assert not pg.upsert_state.called and not pg.insert_activity.called, "legacy double-writes are gone"
     assert pg.insert_workflow.called, "both workflow steps completed"
     st = w.cycle_status()
     assert st["camera_id"] == "cam1" and st["workflow"]["cycle_count"] >= 1
@@ -105,14 +107,83 @@ def test_process_without_models_outputs_heuristics(monkeypatch):
     assert w.cycle_status()["workflow"] == {}
 
 
-def test_pg_track_state_changes():
-    pg = mock.MagicMock()
-    w = _worker(pg=pg)
-    w._pg_track("op", "idle", "2026-12-21T10:00:00+00:00")
-    w._pg_track("op", "idle", "2026-12-21T10:01:00+00:00")
-    w._pg_track("op", "screwing", "2026-12-21T10:02:00+00:00")
-    pg.insert_activity.assert_called_once_with("op", "idle", 2.0, "2026-12-21T10:00:00+00:00", "2026-12-21T10:02:00+00:00")
-    _worker()._pg_track("op", "idle", "x")   # no database: nothing happens
+def _assignment(op_id=7):
+    from brothereye.identity import Assignment
+    return Assignment(op_id, "Ana", 3, 11, 0.0, 10_000.0)
+
+
+def test_attributed_operator_feeds_registry_and_store(monkeypatch):
+    from brothereye.identity import IdentityResolver
+    from brothereye.monitoring import OperatorRegistry, Settings
+    store = mock.MagicMock()
+    registry = OperatorRegistry(None, lambda org: Settings.from_dict(None), time.time)
+    resolver = IdentityResolver("cam1", lambda: [_assignment()])
+    tool = mock.MagicMock()
+    tool.predict.return_value = ("screwing", 0.95)
+    monkeypatch.setattr(cfg, "TOOL_INFER_EVERY", 1)
+    w = _worker(n_people=1, zone=(0, 0, 400, 300), registry=registry, store=store,
+                resolver=resolver, org_id=3, boot_id="b1", tool_classifier=tool)
+    clock = iter(np.arange(0, 1000, 0.5))
+    monkeypatch.setattr(cam_mod.time, "time", lambda: next(clock))
+    frame = np.full((240, 320, 3), 120, np.uint8)
+    for _ in range(12):
+        _, events = w._process(frame.copy(), scale=1.0)
+    assert events[0]["worker_name"] == "Ana"
+    snap = registry.snapshot()
+    assert snap[0]["operator_id"] == 7 and snap[0]["last_work_action"] == "screwing"
+    store.track_seen.assert_called()
+    args = store.track_seen.call_args[0]
+    assert args[1] == "b1:1" and args[4] == 7 and args[5] == "station_assignment"
+
+
+def test_heuristic_label_is_never_work_evidence(monkeypatch):
+    from brothereye.identity import IdentityResolver
+    from brothereye.monitoring import OperatorRegistry, Settings
+    registry = OperatorRegistry(None, lambda org: Settings.from_dict(None), time.time)
+    w = _worker(n_people=1, zone=(0, 0, 400, 300), registry=registry,
+                resolver=IdentityResolver("cam1", lambda: [_assignment()]))
+    w.seg_model.predict_results = lambda f: [Result(boxes=None)]
+    frame = np.full((240, 320, 3), 50, np.uint8)
+    for _ in range(4):
+        w._process(frame.copy(), scale=1.0)
+    snap = registry.snapshot()[0]
+    assert snap["last_work"] is None, "a visible person is not automatically working"
+    now = time.time()
+    w.health.frame(now, None)
+    w.health.processed(now)
+    registry.tick(now)
+    assert registry.snapshot()[0]["status"] == "UNKNOWN"
+
+
+def test_untracked_detection_is_never_attributed(monkeypatch):
+    from brothereye.identity import IdentityResolver
+    from brothereye.monitoring import OperatorRegistry, Settings
+    registry = OperatorRegistry(None, lambda org: Settings.from_dict(None), time.time)
+    pose, _ = _people_model(1, ids=False)          # tracker gives no ids yet -> id -1
+    w = _worker(pose_model=pose, zone=(0, 0, 400, 300), registry=registry,
+                resolver=IdentityResolver("cam1", lambda: [_assignment()]))
+    _, events = w._process(np.full((240, 320, 3), 50, np.uint8), scale=1.0)
+    assert events[0]["worker_name"] == "T-1" and registry.snapshot() == []
+
+
+def test_forget_tracks_bounds_memory():
+    w = _worker()
+    w._track_last_seen = {1: 0.0, 2: 100.0}
+    w._track_first_seen = {1: 0.0, 2: 90.0}
+    w._segmenters = {1: object(), 2: object()}
+    w._forget_tracks(100.0)
+    assert list(w._track_last_seen) == [2] and list(w._segmenters) == [2]
+
+
+def test_segment_end_writes_recognized_action(monkeypatch):
+    store = mock.MagicMock()
+    w = _worker(n_people=1, store=store, boot_id="b")
+    seg = mock.MagicMock()
+    seg.update.return_value = ({"label": "screwing", "start_ts": 1.0, "end_ts": 5.0, "duration_s": 4.0}, None)
+    w._segmenters[1] = seg
+    w._process(np.full((240, 320, 3), 50, np.uint8), scale=1.0)
+    store.recognized_action.assert_called_once()
+    assert store.recognized_action.call_args[0][3] == "screwing"
 
 
 def test_open_capture_kinds(monkeypatch):
@@ -196,3 +267,18 @@ def test_processing_error_is_logged_not_fatal(monkeypatch):
     time.sleep(0.3)
     w.stop()
     assert w._process.called and w.latest_jpeg is None
+
+
+def test_inference_cadence_comes_from_org_settings(monkeypatch):
+    from brothereye.monitoring import OperatorRegistry, Settings
+    monkeypatch.setattr(cfg, "TOOL_INFER_EVERY", 4)
+    monkeypatch.setattr(cfg, "ACTION_INFER_EVERY", 8)
+    assert _worker()._infer_every() == (4, 8)                       # no registry: config
+    reg = OperatorRegistry(None, lambda org: Settings.from_dict({"tool_infer_every": 2,
+                                                                 "action_infer_every": 3}), time.time)
+    assert _worker(registry=reg, org_id=1)._infer_every() == (2, 3)
+
+    def broken(org):
+        raise RuntimeError("db")
+    reg.settings_for = broken
+    assert _worker(registry=reg, org_id=1)._infer_every() == (4, 8)  # degrade to config

@@ -12,6 +12,7 @@ import path from "node:path"
 import { spawn } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import { PGlite } from "@electric-sql/pglite"
+import { btree_gist } from "@electric-sql/pglite/contrib/btree_gist"
 import { PGLiteSocketServer } from "@electric-sql/pglite-socket"
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -33,7 +34,7 @@ export function freePort() {
 
 /** Fresh PostgreSQL with the schema. Returns { port, db, env, stop }. */
 export async function startDatabase() {
-  const db = new PGlite("memory://")
+  const db = new PGlite("memory://", { extensions: { btree_gist } })
   await db.waitReady
   for (const file of fs.readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort()) {
     await db.exec(fs.readFileSync(path.join(MIGRATIONS, file), "utf8"))

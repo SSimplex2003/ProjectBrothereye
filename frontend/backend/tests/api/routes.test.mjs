@@ -225,14 +225,20 @@ describe("stations, shifts, cycle templates and steps", () => {
 
 describe("workers, activity and summary", () => {
   before(async () => {
+    // Registered operator Ana with status intervals written like the AI server writes them.
+    const r = await admin.req("POST", "/api/operators", { display_name: "Ana" })
+    assert.equal(r.status, 201, JSON.stringify(r.data))
+    const t = (status, sql) => q(`SELECT * FROM be_operator_transition($1, $2, ${sql}, 'ai', 't', 0.9, NULL, NULL, NULL, 'ai')`, [r.data.id, status])
+    await t("WORKING", "NOW() - INTERVAL '50 minutes'")
+    await t("IDLE", "NOW() - INTERVAL '40 minutes'")
+    await q("SELECT * FROM be_operator_transition($1, 'ON_BREAK', NOW() - INTERVAL '30 minutes', 'manual', 'b', NULL, NULL, NULL, NULL, 'u')", [r.data.id])
+    // Legacy rows still read by POST /api/alerts/recompute (not written by the AI any more).
     await q(
       `INSERT INTO activity_logs (worker_name, activity_type, start_time, end_time, duration_minutes, organization_id) VALUES
         ('Ana', 'cycle', NOW() - INTERVAL '50 minutes', NOW() - INTERVAL '49 minutes', 1, $1),
-        ('Ana', 'working', NOW() - INTERVAL '40 minutes', NOW() - INTERVAL '35 minutes', 5, $1),
         ('Ana', 'break', NOW() - INTERVAL '30 minutes', NULL, NULL, $1)`,
       [org],
     )
-    await q(`INSERT INTO activity_state (worker_name, last_activity, last_start_time, last_seen_time, organization_id) VALUES ('Ana', 'break', NOW(), NOW() - INTERVAL '1 hour', $1)`, [org])
   })
   test("workers and current workers", async () => {
     let r = await admin.req("GET", "/api/workers")

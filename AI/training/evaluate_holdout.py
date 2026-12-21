@@ -84,7 +84,8 @@ def main() -> None:
                                 patience=8, project=str(out / "run"), name="m",
                                 exist_ok=True, verbose=False, plots=False, workers=0)
     classes = sorted(c.name for c in (out / "train").iterdir())
-    evaluate(out / "run" / "m" / "weights" / "best.pt", out / "val", classes)
+    evaluate(out / "run" / "m" / "weights" / "best.pt", out / "val", classes,
+             report=out / "holdout_report.json")
     print(f"\n(Scratch output in {out} — safe to delete.)")
 
 

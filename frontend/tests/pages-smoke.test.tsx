@@ -17,6 +17,8 @@ const pages: [string, () => Promise<any>, Record<string, string>?][] = [
   ["/summary", () => import("@/app/summary/page")],
   ["/users", () => import("@/app/users/page")],
   ["/account", () => import("@/app/account/page")],
+  ["/operators", () => import("@/app/operators/page")],
+  ["/settings/monitoring", () => import("@/app/settings/monitoring/page")],
 ]
 
 for (const who of ["admin", "watcher", "viewer"] as const) {
@@ -36,6 +38,7 @@ for (const who of ["admin", "watcher", "viewer"] as const) {
         [`/stations/${seed.stationIds[0]}`, await import("@/app/stations/[id]/page"), { id: String(seed.stationIds[0]) }],
         ["/cameras/Line1", await import("@/app/cameras/[id]/page"), { id: "Line1" }],
         ["/operator/Ana", await import("@/app/operator/[name]/page"), { name: "Ana" }],
+        ["/operator/Nobody", await import("@/app/operator/[name]/page"), { name: "Nobody" }],
       ] as const) {
         const Page = mod.default as any
         const { container, unmount } = await renderPage(<Page params={Promise.resolve(params)} />, { path, params: params as any })

@@ -50,6 +50,41 @@ Camera frame
 Otherwise the wrist heuristic result is fused with the action classifier
 result (action classifier weighted at 60 %).
 
+Tool and action models run every `tool_infer_every` / `action_infer_every`
+frames (per organization, Settings → Monitoring). Each camera has its own pose
+tracker, so track ids never mix between cameras. The reader always hands the
+newest frame to the AI and drops the rest, so no queue builds up; per-camera
+end-to-end latency (capture → result) is reported on `GET /api/health`.
+
+---
+
+## From detections to operator status
+
+The detections above are *evidence*, not statuses. Since the 2026 overhaul
+(see [overhaul.md](../ai/overhaul.md)) the path is:
+
+```
+camera reader ─► CameraHealth: fresh / frozen (identical thumbnails) / offline / AI stale
+      │
+person track (temporary id, per camera) ─► IdentityResolver ─► registered operator
+      │                                    (only when verified; otherwise "T<id>", never stored as a person)
+evidence (action, confidence, time) ─► OperatorRegistry: one state machine per operator,
+                                       shared by all cameras, ticked twice a second
+      │
+      ▼
+Postgres be_operator_transition(): atomic, audited, no overlapping intervals
+```
+
+* A track counts as an operator only if it is attributed (Phase 1: the one
+  person in the workstation zone + the one operator planned there).
+* Only confident work actions (≥ `min_action_confidence`) make an operator
+  WORKING, after `work_confirm_n` hits within `work_confirm_window_s`.
+  The heuristic "working" fallback is never work evidence.
+* Leaving WORKING is back-dated to the last work evidence. Missing evidence
+  leads to TRACKING_LOST, then AWAY; a camera problem leads to CAMERA_OFFLINE,
+  which counts as *unobservable*, never as idle.
+* Statuses, thresholds and alerts: [monitoring settings](../ai/monitoring-settings.md).
+
 ---
 
 ## Cycle and workflow tracking
@@ -73,8 +108,13 @@ reloaded automatically when the server restarts.
 
 ## Where the results go
 
-- **Postgres** (when `PG_DSN` is set): `activity_state`, `activity_logs`,
-  `cycle_logs`, `workflow_cycles`. See [AI server API](../api/ai-server.md#postgres-tables).
+- **Postgres** (when `PG_DSN` is set): operator status intervals and
+  transitions, recognized actions, temporary track ids, camera heartbeats,
+  technical incidents, alerts and AI-suggested breaks (schema:
+  `frontend/scripts/009_operator_monitoring.sql`), plus `cycle_logs` and
+  `workflow_cycles`. The AI no longer writes `activity_state` /
+  `activity_logs`; old rows stay for history only.
+  See [AI server API](../api/ai-server.md#postgres-tables).
 - **In memory**: the last 200 events per camera, served by `GET /api/events`.
 - **n8n** (optional, `N8N_ENABLED=1`): events are also posted to a webhook.
   See [n8n](../integrations/n8n.md).

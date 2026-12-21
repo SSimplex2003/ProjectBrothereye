@@ -120,6 +120,7 @@ def test_camera_lifecycle(client, srv):
     assert src["stream_url"].startswith("https://gw.example/stream/")
     h = client.get("/api/health").json
     assert h["cameras_total"] == 4 and h["cameras_connected"] == 4 and h["tool_classifier"] is True
+    assert "cpu_percent" in h["resources"] and len(h["cameras"]) == 4 and "latency_ms" in h["cameras"][0]
     assert client.delete("/api/cameras/c1").json == {"removed": "c1"}
     assert client.delete("/api/cameras/c1").status_code == 404
 

@@ -19,6 +19,8 @@ Start with **Getting started** if you are running BrotherEye for the first time.
 | `api/` | [Backend API](api/backend-api.md) | Auth, data, camera/video and CSV import endpoints with their roles |
 | | [AI server API](api/ai-server.md) | Internal AI server: token, streams, cameras, events, workflows |
 | `ai/` | [Training guide](ai/training.md) | Building the dataset and training the tool and action classifiers |
+| `ai/` | [AI overhaul](ai/overhaul.md) | Root causes, operator-monitoring design, checklist, measured results, limitations |
+| `ai/` | [Monitoring settings](ai/monitoring-settings.md) | Every operator-monitoring threshold and how it affects tracking and alerts |
 | `integrations/` | [Cameras](integrations/cameras.md) | USB, RTSP and HTTP sources, RTSP URL patterns, ownership |
 | | [n8n](integrations/n8n.md) | Optional webhook forwarding of activity events |
 | `development/` | [Testing](development/testing.md), [Organizations](development/organizations.md) | Security suite, attack suite (SQLi, XSS, account switching, IDOR), static scan, AI server auth test, model evaluation |

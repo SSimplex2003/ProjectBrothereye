@@ -120,6 +120,8 @@ export interface Alert {
   updated_at: string
   station_name?: string
   shift_name?: string
+  /** "operator" (inactivity) or "technical" (camera / AI) for monitoring alerts; null for legacy ones */
+  category?: string | null
 }
 
 export interface StationMetric {
@@ -690,4 +692,201 @@ export async function fetchOvertimeRecords(date: string): Promise<OvertimeRecord
   const res = await apiFetch(`${API_BASE}/api/workers/overtime?date=${date}`)
   if (!res.ok) throw new Error("Failed to fetch overtime records")
   return res.json()
+}
+
+// =====================
+// OPERATOR MONITORING (backend/operators.js)
+// Every duration below is computed by the API from validated status intervals.
+// =====================
+
+export type OperatorStatus =
+  | "WORKING" | "IDLE" | "ON_BREAK" | "AWAY" | "SHIFT_ENDED" | "UNKNOWN" | "TRACKING_LOST" | "CAMERA_OFFLINE"
+
+export interface Operator {
+  id: number
+  display_name: string
+  employee_code: string | null
+  active: boolean
+  biometric_consent: boolean
+  created_at: string
+  status: OperatorStatus
+  reported_status: OperatorStatus | null
+  stale: boolean
+  status_since: string | null
+  last_evidence_ts: string | null
+  source: string | null
+  action: string | null
+  confidence: number | null
+  camera_ai_id: string | null
+  camera_name: string | null
+  station_id: number | null
+  station_name: string | null
+  last_work_ts: string | null
+  open_alerts: number
+}
+
+export interface TimeTotals {
+  active: number
+  idle: number
+  break: number
+  away: number
+  unknown: number
+}
+
+export interface TimelineSegment {
+  status: OperatorStatus | "UNOBSERVED"
+  category: keyof TimeTotals
+  start: string
+  end: string
+  seconds: number
+  source: string | null
+  action: string | null
+  confidence: number | null
+  reason: string | null
+  open: boolean
+}
+
+export interface BreakSession {
+  id: number
+  operator_id: number
+  shift_id: number | null
+  break_type: "scheduled" | "unscheduled"
+  origin: "manual" | "scheduled" | "ai_suggested"
+  confirmation_status: "confirmed" | "suggested" | "rejected"
+  start_ts: string
+  end_ts: string | null
+  notes: string | null
+}
+
+export interface OperatorAlert extends Alert {
+  category?: string | null
+  operator_id?: number | null
+  camera_ai_id?: string | null
+  operator_status?: string | null
+  last_action?: string | null
+  last_action_ts?: string | null
+  inactivity_start_ts?: string | null
+  detected_at?: string | null
+  ai_confidence?: number | null
+  duration_s?: number | null
+  acknowledged_at?: string | null
+  acknowledged_by?: string | null
+  resolved_at?: string | null
+  resolved_by?: string | null
+}
+
+export interface OperatorSummary {
+  operator: { id: number; display_name: string; employee_code: string | null; active: boolean }
+  date: string
+  timezone: string
+  window: { start: string; end: string; kind: "shift" | "day" }
+  shifts: { shift_id: number; shift_name: string; station_id: number | null; station_name: string | null; start_ts: string; end_ts: string }[]
+  totals: TimeTotals
+  elapsed_s: number
+  scheduled_s: number
+  shift_ended_s: number
+  breaks_count: number
+  breaks: BreakSession[]
+  current: {
+    status: OperatorStatus
+    reported_status?: OperatorStatus
+    stale: boolean
+    since: string | null
+    action: string | null
+    confidence: number | null
+    camera_ai_id: string | null
+    station_id: number | null
+    last_evidence_ts: string | null
+    duration_s: number | null
+  }
+  last_work: { action: string | null; confidence: number | null; ts: string } | null
+  alerts: OperatorAlert[]
+  open_alerts: number
+}
+
+export interface StateTransition {
+  id: number
+  prev_status: string | null
+  new_status: string
+  ts: string
+  reason: string | null
+  confidence: number | null
+  action: string | null
+  camera_ai_id: string | null
+  source: string
+  actor: string | null
+}
+
+export interface RecognizedAction {
+  id: number
+  action: string
+  start_ts: string
+  end_ts: string
+  mean_confidence: number | null
+  camera_ai_id: string
+}
+
+export type MonitoringSettings = Record<string, number | string | boolean | string[] | { start: string; minutes: number; name?: string }[]>
+
+async function jsonOrThrow<T>(res: Response, fallback: string): Promise<T> {
+  if (!res.ok) {
+    const body = await res.json().catch(() => null)
+    throw new Error(body?.error || fallback)
+  }
+  return res.json()
+}
+
+const send = (method: string, body?: unknown): RequestInit => ({
+  method,
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body ?? {}),
+})
+
+export async function fetchOperators(includeArchived = false): Promise<Operator[]> {
+  const res = await apiFetch(`${API_BASE}/api/operators${includeArchived ? "?include_archived=1" : ""}`)
+  return jsonOrThrow(res, "Failed to fetch operators")
+}
+
+export async function registerOperator(data: { display_name: string; employee_code?: string; biometric_consent?: boolean }): Promise<Operator> {
+  return jsonOrThrow(await apiFetch(`${API_BASE}/api/operators`, send("POST", data)), "Failed to register operator")
+}
+
+export async function archiveOperator(id: number): Promise<{ ok: boolean }> {
+  return jsonOrThrow(await apiFetch(`${API_BASE}/api/operators/${id}`, { method: "DELETE" }), "Failed to archive operator")
+}
+
+export async function fetchOperatorSummary(id: number, date?: string): Promise<OperatorSummary> {
+  return jsonOrThrow(await apiFetch(`${API_BASE}/api/operators/${id}/summary${date ? `?date=${date}` : ""}`), "Failed to fetch summary")
+}
+
+export async function fetchOperatorTimeline(id: number, date?: string): Promise<{ segments: TimelineSegment[]; window: { start: string; end: string } }> {
+  return jsonOrThrow(await apiFetch(`${API_BASE}/api/operators/${id}/timeline${date ? `?date=${date}` : ""}`), "Failed to fetch timeline")
+}
+
+export async function fetchOperatorTransitions(id: number, date?: string): Promise<StateTransition[]> {
+  return jsonOrThrow(await apiFetch(`${API_BASE}/api/operators/${id}/transitions${date ? `?date=${date}` : ""}`), "Failed to fetch transitions")
+}
+
+export async function fetchOperatorActions(id: number, date?: string): Promise<RecognizedAction[]> {
+  return jsonOrThrow(await apiFetch(`${API_BASE}/api/operators/${id}/actions${date ? `?date=${date}` : ""}`), "Failed to fetch actions")
+}
+
+export async function operatorCommand(id: number, command: "breaks/start" | "breaks/end" | "check-out" | "check-in", body?: unknown) {
+  return jsonOrThrow(await apiFetch(`${API_BASE}/api/operators/${id}/${command}`, send("POST", body)), "Action failed")
+}
+
+export async function reviewBreak(id: number, action: "confirm" | "reject"): Promise<BreakSession> {
+  return jsonOrThrow(await apiFetch(`${API_BASE}/api/breaks/${id}`, send("PUT", { action })), "Failed to update break")
+}
+
+export async function correctOperatorPeriod(id: number, data: { start_ts: string; end_ts: string; status: OperatorStatus; reason: string }) {
+  return jsonOrThrow(await apiFetch(`${API_BASE}/api/operators/${id}/corrections`, send("POST", data)), "Failed to save correction")
+}
+
+export async function fetchMonitoringSettings(): Promise<{ settings: MonitoringSettings; defaults: MonitoringSettings }> {
+  return jsonOrThrow(await apiFetch(`${API_BASE}/api/monitoring-settings`), "Failed to fetch settings")
+}
+
+export async function saveMonitoringSettings(patch: MonitoringSettings): Promise<{ settings: MonitoringSettings }> {
+  return jsonOrThrow(await apiFetch(`${API_BASE}/api/monitoring-settings`, send("PUT", patch)), "Failed to save settings")
 }

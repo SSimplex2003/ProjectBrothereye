@@ -1,6 +1,8 @@
 """Shared YOLOv8-cls training + honest per-class evaluation on the val split."""
+import json
 import shutil
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
@@ -70,16 +72,54 @@ def train(crop_dir: Path, run_name: str, img_size: int, title: str,
         print(f"\nCrops deleted ({crop_dir.name}) — weights are all that's needed.")
 
 
-def evaluate(weights: Path, val_dir: Path, classes: list) -> None:
-    """Per-class accuracy and confusion on held-out (later-in-clip) frames."""
+def metrics(conf: dict, classes: list) -> dict:
+    """Accuracy, balanced accuracy, per-class precision/recall/F1/FPR/FNR, macro F1.
+
+    ``conf[true][pred]`` is a confusion matrix. Classes without test images are
+    left out of balanced accuracy and macro F1 instead of counting as 0 or 1.
+    """
+    total = sum(sum(conf[c].values()) for c in classes)
+    correct = sum(conf[c][c] for c in classes)
+    per = {}
+    for c in classes:
+        tp = conf[c][c]
+        fn = sum(conf[c].values()) - tp
+        fp = sum(conf[o][c] for o in classes if o != c)
+        tn = total - tp - fn - fp
+        prec = tp / (tp + fp) if tp + fp else None
+        rec = tp / (tp + fn) if tp + fn else None
+        # no test images -> undefined; never predicted or never right -> 0
+        f1 = None if rec is None else (0.0 if tp == 0 or prec is None else 2 * prec * rec / (prec + rec))
+        per[c] = {"support": tp + fn, "precision": prec, "recall": rec, "f1": f1,
+                  "fpr": fp / (fp + tn) if fp + tn else None,
+                  "fnr": fn / (tp + fn) if tp + fn else None}
+    recs = [v["recall"] for v in per.values() if v["recall"] is not None]
+    f1s = [v["f1"] for v in per.values() if v["f1"] is not None]
+    return {"images": total,
+            "accuracy": correct / total if total else None,
+            "balanced_accuracy": sum(recs) / len(recs) if recs else None,
+            "macro_f1": sum(f1s) / len(f1s) if f1s else None,
+            "per_class": per}
+
+
+def _pct(v) -> str:
+    return "   n/a" if v is None else f"{v:6.1%}"
+
+
+def evaluate(weights: Path, val_dir: Path, classes: list, report: Path | None = None) -> dict:
+    """Confusion matrix and the metrics above on held-out frames; optional JSON report."""
     model = YOLO(str(weights))
     names = model.names
     conf  = {c: {p: 0 for p in classes} for c in classes}
+    infer_s, n_img = 0.0, 0
     for cls in classes:
         files = sorted((val_dir / cls).glob("*.jpg"))
         for i in range(0, len(files), 64):
-            for r in model.predict([str(f) for f in files[i:i+64]],
-                                   verbose=False):
+            t0 = time.perf_counter()
+            batch = model.predict([str(f) for f in files[i:i+64]], verbose=False)
+            infer_s += time.perf_counter() - t0
+            n_img += len(files[i:i+64])
+            for r in batch:
                 pred = names[int(r.probs.top1)]
                 if pred in conf[cls]:
                     conf[cls][pred] += 1
@@ -100,3 +140,16 @@ def evaluate(weights: Path, val_dir: Path, classes: list) -> None:
               + f"   {acc}  ({n} imgs)")
     if tot:
         print(f"  overall: {tot_ok / tot:.1%} on {tot} held-out images")
+    m = metrics(conf, classes)
+    m["ms_per_image"] = round(infer_s / n_img * 1000, 2) if n_img else None
+    print(f"\n  {'class':20s}{'precision':>10}{'recall':>10}{'F1':>10}{'FPR':>10}{'FNR':>10}")
+    for c in classes:
+        v = m["per_class"][c]
+        print(f"  {c:20s}" + "".join(f"{_pct(v[k]):>10}" for k in ("precision", "recall", "f1", "fpr", "fnr")))
+    print(f"  balanced accuracy {_pct(m['balanced_accuracy'])}, macro F1 {_pct(m['macro_f1'])}, "
+          f"{m['ms_per_image']} ms/image (batched)")
+    if report is not None:
+        report.write_text(json.dumps({"weights": str(weights), "classes": classes,
+                                      "confusion": conf, **m}, indent=2), encoding="utf-8")
+        print(f"  report -> {report}")
+    return m

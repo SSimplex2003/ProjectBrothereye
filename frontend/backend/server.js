@@ -6,6 +6,9 @@ import { NO_CAMERA_ACCESS, hasCameraAccess } from "./auth/middleware.js"
 import { CSV_LIMIT_BYTES, CsvRejected, checkCsvRequest, parseCsv, sniffCsv, toPlanningEntries } from "./csv-import.js"
 import { CAMERA_NAME, aiIdFor, createStreamRouter } from "./streams.js"
 import { unsafeCameraSource } from "./camera-source.js"
+import { createOperatorsRouter, startMonitoringWatchdog } from "./operators.js"
+import { loadSettings } from "./monitoring-settings.js"
+import { accountWindow, liveStatus } from "./time-accounting.js"
 
 const { Pool } = pg
 
@@ -132,6 +135,11 @@ ensureAuthSchema(pool).catch((e) => logDbError("[Auth] Could not create auth tab
 // =====================
 // /api/stream/cameras, /video/:id, /snapshot/:id, /rtsp/:id, /events, /health
 app.use("/api/stream", createStreamRouter({ pool, logDbError }))
+
+// Registered operators, live status, time accounting, breaks, corrections and
+// monitoring settings (operators.js). The legacy worker endpoints below read the
+// same status intervals, so every page shows the same numbers.
+app.use("/api", createOperatorsRouter({ pool, logDbError }))
 
 // =====================
 // CAMERA ENDPOINTS
@@ -279,19 +287,77 @@ app.delete("/api/cameras/:id", async (req, res) => {
 // WORKERS ENDPOINTS
 // =====================
 
-// GET /api/workers - distinct list of the organization's workers
+// Legacy names for the status of a registered operator (widgets colour by these).
+const LEGACY_ACTIVITY = {
+  WORKING: "working",
+  IDLE: "idle",
+  ON_BREAK: "break",
+  AWAY: "away",
+  SHIFT_ENDED: "shift_ended",
+  UNKNOWN: "unknown",
+  TRACKING_LOST: "unknown",
+  CAMERA_OFFLINE: "camera_offline",
+  UNOBSERVED: "unobserved",
+}
+const LEGACY_CATEGORY = { active: "working", idle: "idle", break: "break", away: "away", unknown: "unknown" }
+
+/** [start of startDate, start of the day after endDate) in the organization's time zone. */
+async function dateRange(startDate, endDate, tz) {
+  const r = await pool.query(
+    "SELECT ($1::date::timestamp AT TIME ZONE $3) AS s, (($2::date + 1)::timestamp AT TIME ZONE $3) AS e",
+    [startDate, endDate, tz],
+  )
+  return { start: r.rows[0].s, end: r.rows[0].e }
+}
+
+function dateParams(req, res) {
+  const { date, start_date, end_date } = req.query
+  if (start_date && end_date) {
+    if (!isISODate(start_date) || !isISODate(end_date)) {
+      res.status(400).json({ error: "dates must be YYYY-MM-DD" })
+      return null
+    }
+    return [start_date, end_date]
+  }
+  if (date) {
+    if (!isISODate(date)) {
+      res.status(400).json({ error: "date must be YYYY-MM-DD" })
+      return null
+    }
+    return [date, date]
+  }
+  res.status(400).json({ error: "date or start_date/end_date required" })
+  return null
+}
+
+async function accountOperator(operatorId, range, settings) {
+  const r = await pool.query(
+    `SELECT status, start_ts, end_ts, last_evidence_ts, source, action, confidence, reason
+       FROM operator_state_intervals
+      WHERE operator_id = $1 AND superseded_at IS NULL AND start_ts < $3 AND (end_ts IS NULL OR end_ts > $2)
+      ORDER BY start_ts`,
+    [operatorId, range.start, range.end],
+  )
+  return accountWindow({
+    windowStart: range.start,
+    windowEnd: range.end,
+    now: new Date(),
+    maxPredictionAgeS: Number(settings.max_prediction_age_s),
+    intervals: r.rows,
+  })
+}
+
+// GET /api/workers - registered operators and planned names (tracker ids are not people)
 app.get("/api/workers", async (req, res) => {
   try {
     const result = await pool.query(
-      `SELECT DISTINCT worker_name
+      `SELECT DISTINCT name AS worker_name
        FROM (
-         SELECT worker_name FROM activity_state WHERE organization_id = $1
+         SELECT display_name AS name FROM operators WHERE organization_id = $1 AND active
          UNION
-         SELECT worker_name FROM activity_logs WHERE organization_id = $1
-         UNION
-         SELECT worker_name FROM station_plan WHERE organization_id = $1
+         SELECT btrim(worker_name) FROM station_plan WHERE organization_id = $1
        ) AS combined
-       WHERE worker_name IS NOT NULL AND worker_name != ''
+       WHERE name IS NOT NULL AND name != ''
        ORDER BY worker_name`,
       [orgOf(req)],
     )
@@ -302,69 +368,78 @@ app.get("/api/workers", async (req, res) => {
   }
 })
 
-// GET /api/workers/current - current state of all workers
+// GET /api/workers/current - live status of registered operators (stale evidence = unknown)
 app.get("/api/workers/current", async (req, res) => {
   try {
-    const result = await pool.query(`
-      SELECT
-        worker_name,
-        last_activity AS current_activity,
-        last_start_time AS session_start_time,
-        last_seen_time AS last_event_time
-      FROM activity_state
-      WHERE organization_id = $1
-      ORDER BY worker_name
-    `, [orgOf(req)])
-    res.json(result.rows)
+    const settings = await loadSettings(pool, orgOf(req))
+    const result = await pool.query(
+      `SELECT o.id AS operator_id, o.display_name AS worker_name, i.status, i.start_ts, i.end_ts,
+              i.last_evidence_ts, i.source, i.action, i.confidence, i.camera_ai_id
+         FROM operators o
+         JOIN operator_state_intervals i ON i.operator_id = o.id AND i.end_ts IS NULL AND i.superseded_at IS NULL
+        WHERE o.organization_id = $1 AND o.active
+        ORDER BY lower(o.display_name)`,
+      [orgOf(req)],
+    )
+    const now = new Date()
+    res.json(
+      result.rows.map((row) => {
+        const live = liveStatus(row, now, Number(settings.max_prediction_age_s))
+        return {
+          operator_id: row.operator_id,
+          worker_name: row.worker_name,
+          current_activity: LEGACY_ACTIVITY[live.status] ?? "unknown",
+          status: live.status,
+          stale: live.stale,
+          action: row.action,
+          confidence: row.confidence,
+          camera_ai_id: row.camera_ai_id,
+          session_start_time: row.start_ts,
+          last_event_time: row.last_evidence_ts,
+        }
+      }),
+    )
   } catch (error) {
-    // If table doesn't exist or other DB error, return empty array instead of 500
-    // This allows UI to show "No operators found" instead of error
     logDbError("Error fetching current workers", error)
     res.json([])
   }
 })
 
 // GET /api/activity?worker_name=...&date=YYYY-MM-DD OR start_date=...&end_date=...
+// Status periods of one registered operator, cut to the validated evidence.
 app.get("/api/activity", async (req, res) => {
   try {
-    const { worker_name, date, start_date, end_date } = req.query
-
+    const { worker_name } = req.query
     if (!worker_name) {
       return res.status(400).json({ error: "worker_name is required" })
     }
-
-    // Support either single date or date range
-    let startDate, endDate
-    if (start_date && end_date) {
-      if (!isISODate(start_date) || !isISODate(end_date)) {
-        return res.status(400).json({ error: "dates must be YYYY-MM-DD" })
-      }
-      startDate = start_date
-      endDate = end_date
-    } else if (date) {
-      if (!isISODate(date)) {
-        return res.status(400).json({ error: "date must be YYYY-MM-DD" })
-      }
-      startDate = date
-      endDate = date
-    } else {
-      return res.status(400).json({ error: "date or start_date/end_date required" })
-    }
-
-    const result = await pool.query(
-      `
-      SELECT id, worker_name, activity_type, start_time, end_time,
-             COALESCE(duration_minutes * 60.0, 0)::float8 AS duration_seconds,
-             COALESCE(duration_minutes, 0)::float8 AS duration_minutes
-      FROM activity_logs
-      WHERE worker_name = $1 AND start_time::date >= $2::date AND start_time::date <= $3::date
-        AND organization_id = $4
-      ORDER BY start_time DESC
-    `,
-      [String(worker_name), startDate, endDate, orgOf(req)],
+    const dates = dateParams(req, res)
+    if (!dates) return
+    const settings = await loadSettings(pool, orgOf(req))
+    const op = await pool.query(
+      "SELECT id, display_name FROM operators WHERE organization_id = $1 AND lower(display_name) = lower($2) ORDER BY active DESC LIMIT 1",
+      [orgOf(req), String(worker_name)],
     )
-
-    res.json(result.rows)
+    if (!op.rows[0]) return res.json([])
+    const acc = await accountOperator(op.rows[0].id, await dateRange(dates[0], dates[1], settings.timezone), settings)
+    const rows = acc.segments
+      .filter((s) => s.status !== "UNOBSERVED")
+      .map((s, i) => ({
+        id: i + 1,
+        worker_name: op.rows[0].display_name,
+        activity_type: LEGACY_ACTIVITY[s.status] ?? "unknown",
+        status: s.status,
+        action: s.action,
+        confidence: s.confidence,
+        source: s.source,
+        start_time: s.start,
+        end_time: s.open ? null : s.end,
+        counted_until: s.end,
+        duration_seconds: s.seconds,
+        duration_minutes: s.seconds / 60,
+      }))
+      .reverse()
+    res.json(rows)
   } catch (error) {
     logDbError("Error fetching activity", error)
     res.status(500).json({ error: "Failed to fetch activity" })
@@ -372,43 +447,32 @@ app.get("/api/activity", async (req, res) => {
 })
 
 // GET /api/summary?date=YYYY-MM-DD OR start_date=...&end_date=...
+// Per operator and category; the categories add up to the elapsed time.
 app.get("/api/summary", async (req, res) => {
   try {
-    const { date, start_date, end_date } = req.query
-
-    // Support either single date or date range
-    let startDate, endDate
-    if (start_date && end_date) {
-      if (!isISODate(start_date) || !isISODate(end_date)) {
-        return res.status(400).json({ error: "dates must be YYYY-MM-DD" })
-      }
-      startDate = start_date
-      endDate = end_date
-    } else if (date) {
-      if (!isISODate(date)) {
-        return res.status(400).json({ error: "date must be YYYY-MM-DD" })
-      }
-      startDate = date
-      endDate = date
-    } else {
-      return res.status(400).json({ error: "date or start_date/end_date required" })
-    }
-
-    const result = await pool.query(
-      `
-      SELECT worker_name, activity_type,
-             COALESCE(SUM(duration_minutes * 60.0), 0)::float8 AS total_seconds,
-             COALESCE(SUM(duration_minutes), 0)::float8 AS total_minutes
-      FROM activity_logs
-      WHERE start_time::date >= $1::date AND start_time::date <= $2::date
-        AND organization_id = $3
-      GROUP BY worker_name, activity_type
-      ORDER BY worker_name, total_minutes DESC
-    `,
-      [startDate, endDate, orgOf(req)],
+    const dates = dateParams(req, res)
+    if (!dates) return
+    const settings = await loadSettings(pool, orgOf(req))
+    const range = await dateRange(dates[0], dates[1], settings.timezone)
+    const ops = await pool.query(
+      `SELECT DISTINCT o.id, o.display_name FROM operators o
+         JOIN operator_state_intervals i ON i.operator_id = o.id AND i.superseded_at IS NULL
+        WHERE o.organization_id = $1 AND i.start_ts < $3 AND (i.end_ts IS NULL OR i.end_ts > $2)`,
+      [orgOf(req), range.start, range.end],
     )
-
-    res.json(result.rows)
+    const out = []
+    for (const op of ops.rows) {
+      const acc = await accountOperator(op.id, range, settings)
+      // The unobserved remainder of the range is not reported as a category here.
+      const observedUnknown = acc.segments.filter((s) => s.category === "unknown" && s.status !== "UNOBSERVED").reduce((a, s) => a + s.seconds, 0)
+      for (const [category, seconds] of Object.entries({ ...acc.totals, unknown: observedUnknown })) {
+        if (seconds > 0) {
+          out.push({ worker_name: op.display_name, operator_id: op.id, activity_type: LEGACY_CATEGORY[category], total_seconds: seconds, total_minutes: seconds / 60 })
+        }
+      }
+    }
+    out.sort((a, b) => a.worker_name.localeCompare(b.worker_name) || b.total_seconds - a.total_seconds)
+    res.json(out)
   } catch (error) {
     logDbError("Error fetching summary", error)
     res.status(500).json({ error: "Failed to fetch summary" })
@@ -1133,9 +1197,15 @@ app.put("/api/alerts/:id/status", async (req, res) => {
       return res.status(400).json({ error: "Valid status required: Open, Acknowledged, or Resolved" })
     }
 
+    const who = `user:${req.user.id}`
     const result = await pool.query(
-      `UPDATE alerts SET status = $1, updated_at = NOW() WHERE id = $2 AND organization_id = $3 RETURNING *`,
-      [status, id, orgOf(req)],
+      `UPDATE alerts SET status = $1, updated_at = NOW(),
+              acknowledged_at = CASE WHEN $1 IN ('Acknowledged', 'Resolved') THEN COALESCE(acknowledged_at, NOW()) ELSE acknowledged_at END,
+              acknowledged_by = CASE WHEN $1 IN ('Acknowledged', 'Resolved') THEN COALESCE(acknowledged_by, $4) ELSE acknowledged_by END,
+              resolved_at = CASE WHEN $1 = 'Resolved' THEN COALESCE(resolved_at, NOW()) WHEN $1 = 'Open' THEN NULL ELSE resolved_at END,
+              resolved_by = CASE WHEN $1 = 'Resolved' THEN COALESCE(resolved_by, $4) WHEN $1 = 'Open' THEN NULL ELSE resolved_by END
+        WHERE id = $2 AND organization_id = $3 RETURNING *`,
+      [status, id, orgOf(req), who],
     )
 
     if (result.rows.length === 0) {
@@ -1143,6 +1213,7 @@ app.put("/api/alerts/:id/status", async (req, res) => {
     }
     res.json(result.rows[0])
   } catch (error) {
+    if (error?.code === "23505") return res.status(409).json({ error: "A newer alert for the same issue is already open" })
     logDbError("Error updating alert status", error)
     res.status(500).json({ error: "Failed to update alert status" })
   }
@@ -1680,3 +1751,5 @@ if (process.send) {
 app.listen(PORT, HOST, () => {
   console.log(`[Server] BrotherEye API listening on http://${HOST}:${PORT} (reach it through the HTTPS gateway)`)
 })
+
+if (process.env.MONITORING_WATCHDOG !== "0") startMonitoringWatchdog(pool, logDbError)

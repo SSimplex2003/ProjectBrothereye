@@ -1,7 +1,9 @@
 import hmac
 import logging
 import os
+import threading
 import time
+import uuid
 from collections import deque
 from pathlib import Path
 from typing import Optional
@@ -13,7 +15,10 @@ from ultralytics import YOLO
 
 from brothereye import config as cfg
 from brothereye.camera import CameraWorker, redact_source
-from brothereye.database import PgWriter
+from brothereye.database import MonitoringStore
+from brothereye.identity import CachedAssignments, IdentityResolver
+from brothereye.monitoring import OperatorRegistry, Settings
+from brothereye.resources import ResourceMonitor
 from brothereye.detection import ActionFrameClassifier, ToolClassifier
 from brothereye.tracking import WorkflowLearner, load_workflow, save_workflow
 
@@ -56,15 +61,48 @@ class StreamingServer:
             log.info("Tool classifier not trained yet — "
                      "run training/collect_crops.py then training/train_classifier.py")
 
-        self.pg: Optional[PgWriter] = None
+        self.pg: Optional[MonitoringStore] = None
         if cfg.PG_ENABLED:
-            self.pg = PgWriter(cfg.PG_DSN)
+            self.pg = MonitoringStore(cfg.PG_DSN)
             log.info("Postgres logging enabled.")
+            recovered = self.pg.recover()
+            if recovered:
+                log.info("Closed %s open status interval(s) left by the previous run "
+                         "at their last evidence.", recovered)
+
+        # Operator monitoring: one registry for all cameras (an operator seen by two
+        # cameras still has one timeline), one ticker thread for every state machine.
+        self.boot_id = uuid.uuid4().hex[:8]
+        self.resources = ResourceMonitor()
+        self._settings_cache: dict = {}
+        self.registry = OperatorRegistry(self.pg, self.settings_for, time.time)
+        self.assignments = CachedAssignments(self.pg, ttl=30.0) if self.pg else None
+        self._ticker_stop = threading.Event()
+        self._ticker = threading.Thread(target=self._tick_loop, daemon=True, name="monitor-tick")
+        self._ticker.start()
 
         self.n8n_session = requests.Session() if cfg.N8N_ENABLED else None
         self._cameras: dict[str, CameraWorker] = {}
         self._cam_lock = __import__("threading").Lock()
         self._events: deque = deque(maxlen=cfg.MAX_EVENTS)
+
+    def settings_for(self, org_id: Optional[int]) -> Settings:
+        """Organization settings, re-read from the database at most every 30 s."""
+        now = time.time()
+        hit = self._settings_cache.get(org_id)
+        if hit and now - hit[0] < 30:
+            return hit[1]
+        data = self.pg.settings_for_org(org_id) if (self.pg and org_id is not None) else {}
+        settings = Settings.from_dict(data)
+        self._settings_cache[org_id] = (now, settings)
+        return settings
+
+    def _tick_loop(self) -> None:
+        while not self._ticker_stop.wait(0.5):
+            try:
+                self.registry.tick()
+            except Exception as exc:  # pragma: no cover - defensive
+                log.error("Monitoring tick failed: %s", exc)
 
     def add_camera(self, camera_id: str, source,
                    label: str = "",
@@ -78,12 +116,24 @@ class StreamingServer:
                 if workflow_steps:
                     log.info("Restored workflow for %s: %s",
                              camera_id, workflow_steps)
+            org_id = self.pg.org_for_camera(camera_id) if self.pg else None
+            settings = self.settings_for(org_id)
+            resolver = None
+            if self.assignments is not None:
+                resolver = IdentityResolver(
+                    camera_id, lambda cid=camera_id: self.assignments.get(cid),
+                    assignment_confidence=settings.assignment_identity_confidence,
+                    min_confidence=settings.min_identity_confidence)
+            # Each camera gets its own tracker: a shared YOLO instance with
+            # persist=True mixes track ids between cameras.
+            pose_model = YOLO(cfg.POSE_MODEL)
+            pose_model.to(cfg.DEVICE)
             worker = CameraWorker(
                 camera_id       = camera_id,
                 source          = source,
                 label           = label or camera_id,
                 zone            = zone,
-                pose_model        = self.pose_model,
+                pose_model        = pose_model,
                 seg_model         = self.seg_model,
                 action_classifier = self.action_classifier,
                 tool_classifier   = self.tool_classifier,
@@ -91,6 +141,12 @@ class StreamingServer:
                 pg              = self.pg,
                 n8n_session     = self.n8n_session,
                 event_log       = self._events,
+                registry        = self.registry,
+                store           = self.pg,
+                resolver        = resolver,
+                org_id          = org_id,
+                boot_id         = self.boot_id,
+                model_version   = os.path.basename(os.path.dirname(os.path.dirname(cfg.ACTION_MODEL))),
             )
             worker.start()
             self._cameras[camera_id] = worker
@@ -103,6 +159,7 @@ class StreamingServer:
         if worker is None:
             raise KeyError(f"Camera '{camera_id}' not found.")
         worker.stop()
+        self.registry.remove_camera(camera_id)
         log.info("Camera removed: %s", camera_id)
 
     def get_camera(self, camera_id: str) -> CameraWorker:
@@ -202,9 +259,22 @@ class StreamingServer:
                 "cameras_total":     len(cams),
                 "cameras_connected": sum(1 for c in cams if c["connected"]),
                 "db_enabled":        cfg.PG_ENABLED,
+                "db_ok":             bool(srv.pg.ok) if srv.pg else None,
+                "camera_problems":   srv.registry.camera_problems(),
                 "tool_classifier":   srv.tool_classifier is not None,
                 "action_classifier": srv.action_classifier is not None,
+                "resources":         srv.resources.snapshot(),
+                "cameras":           [{"id": c["id"], "fps": c.get("fps"),
+                                       "latency_ms": c.get("latency_ms"),
+                                       "problem": c.get("problem")} for c in cams],
             })
+
+        @app.route("/api/monitoring")
+        def api_monitoring():
+            """Live operator state machines (debugging / dashboard cross-check)."""
+            return jsonify({"operators": srv.registry.snapshot(),
+                            "camera_problems": srv.registry.camera_problems(),
+                            "boot_id": srv.boot_id})
 
         @app.route("/api/stream-sources")
         def api_stream_sources():

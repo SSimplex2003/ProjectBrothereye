@@ -2,7 +2,7 @@
 
 import { createContext, useContext, useEffect, useState, useCallback, type ReactNode } from "react"
 import useSWR from "swr"
-import { fetchAlerts, type Alert } from "@/lib/api"
+import { fetchAlerts, fetchMonitoringSettings, type Alert } from "@/lib/api"
 import { useToast } from "@/hooks/use-toast"
 import { AlertTriangle, UserX, Clock, Trophy, Coffee, Timer, Bell } from "lucide-react"
 
@@ -42,6 +42,16 @@ const CRITICAL_ALERT_TYPES = [
   "DataStale",
 ]
 
+export type NotifyPrefs = { notify_inactivity: boolean; notify_technical: boolean }
+const DEFAULT_PREFS: NotifyPrefs = { notify_inactivity: false, notify_technical: true }
+
+/** Pop up this alert? Legacy critical types always; monitoring alerts per Settings -> Monitoring. */
+export function shouldNotify(alert: Alert, prefs: NotifyPrefs = DEFAULT_PREFS): boolean {
+  if (alert.category === "technical") return prefs.notify_technical
+  if (alert.category === "operator") return prefs.notify_inactivity
+  return CRITICAL_ALERT_TYPES.includes(alert.alert_type)
+}
+
 interface AlertNotificationProviderProps {
   children: ReactNode
   pollInterval?: number // milliseconds
@@ -66,6 +76,15 @@ export function AlertNotificationProvider({
     }
   )
   
+  const { data: monitoring } = useSWR("monitoring-settings", fetchMonitoringSettings, {
+    revalidateOnFocus: false,
+    shouldRetryOnError: false,
+  })
+  const prefs: NotifyPrefs = {
+    notify_inactivity: monitoring?.settings.notify_inactivity === true,
+    notify_technical: monitoring ? monitoring.settings.notify_technical !== false : true,
+  }
+
   const openAlerts = alerts || []
   const criticalAlertCount = openAlerts.filter(
     a => CRITICAL_ALERT_TYPES.includes(a.alert_type)
@@ -76,24 +95,23 @@ export function AlertNotificationProvider({
     if (!alerts) return
     
     const newCriticalAlerts = alerts.filter(
-      alert => 
-        CRITICAL_ALERT_TYPES.includes(alert.alert_type) && 
-        !seenAlertIds.has(alert.id)
+      alert => shouldNotify(alert, prefs) && !seenAlertIds.has(alert.id)
     )
     
-    // Show toast for each new critical alert (max 3 at a time)
-    newCriticalAlerts.slice(0, 3).forEach(alert => {
-      const Icon = ALERT_ICONS[alert.alert_type] || AlertTriangle
-      
+    // Show a toast once per alert (max 3 at a time); low-priority ones are not red.
+    const shown = newCriticalAlerts.slice(0, 3)
+    shown.forEach(alert => {
       toast({
-        variant: "destructive",
+        variant: alert.severity === "Low" ? "default" : "destructive",
         title: formatAlertTitle(alert.alert_type),
         description: alert.message,
       })
     })
     
+    if (shown.length) setSeenAlertIds(prev => new Set([...prev, ...shown.map(a => a.id)]))
     setLastChecked(new Date())
-  }, [alerts, seenAlertIds, toast])
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- prefs is derived from monitoring
+  }, [alerts, seenAlertIds, toast, monitoring])
   
   const markSeen = useCallback((alertId: number) => {
     setSeenAlertIds(prev => new Set([...prev, alertId]))
