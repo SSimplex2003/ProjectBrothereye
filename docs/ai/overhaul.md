@@ -153,14 +153,16 @@ models were run on a demo video for ~2 min, then all fixtures were deleted again
 
 See section 5 of this file for Phase 2 work items.
 
-## 5. Phase 2 work items
+## 5. Phase 2 work items – status (2026-12-21)
 
-1. Dataset: collect ≥20 *distinct recordings* per action (+ idle, unrelated, transitions) with
-   licences in `AI/training/manifest.csv`; split by recording/operator; leave-recordings-out test.
-2. Pose: benchmark RTMPose-WholeBody (rtmlib, ONNX Runtime GPU) vs MediaPipe Holistic vs current
-   YOLOv8n-pose on plant footage (fps, kp confidence, hand-visible ratio).
-3. Temporal model: skeleton sequences (2 s windows, 133 kp + tool one-hot) → compare GRU, TCN,
-   ST-GCN++; report accuracy, macro-F1, confusion matrix, transition latency, ms/inference.
-4. Identity: enrolment UI with consent, ArcFace face embeddings + OSNet body embeddings,
-   encrypted at rest, conservative thresholds, reviewed merges; benchmark false match / non-match.
-5. Active learning queue for low-confidence segments (reviewed labels only).
+1. Dataset (≥ 20 distinct recordings per action, licences in the manifest): **open → Phase 3.**
+   Sourcing research and a filming guide are in [phase2-plan.md](phase2-plan.md) and
+   [recording-guide.md](recording-guide.md).
+2. Pose: ✅ RTMW whole-body benchmarked against YOLOv8n-pose and used live
+   ([phase2-progress.md](phase2-progress.md)). MediaPipe not compared; check on plant
+   footage → Phase 3/4.
+3. Temporal model: ✅ GRU and TCN on skeleton windows with hands, held-out evaluation,
+   saved in `AI/runs/temporal/`. ST-GCN++, transition latency → Phase 4 (needs the data first).
+4. Identity (consent enrolment, face + body embeddings): **open → Phase 5** (licence and DPIA
+   questions in [phase2-plan.md](phase2-plan.md)).
+5. Active-learning queue for low-confidence segments: **open → Phase 3.**
