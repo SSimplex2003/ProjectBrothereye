@@ -291,3 +291,12 @@ Then restart BrotherEye (Ctrl+C, then `.\start-all.ps1` or `.\start-prod.ps1` ag
   minority classes automatically, but adding more real videos is always better.
 - **Close-up hand videos work well** — the tool is clearly visible even if YOLO
   pose cannot find the full body.
+
+## Temporal skeleton models (Phase 2, experimental)
+
+`AI/training/temporal_model.py` extracts 2 s skeleton windows from the manifest
+videos with the pose model and trains a GRU and a TCN on them, evaluated on held-out
+recordings. `extract --data … --pose-model … --cache file.npz`, then
+`train --cache file.npz --report report.json [--seed N --epochs 30]`. Results and their
+limits: [phase2-progress.md](phase2-progress.md). Not used by live inference.
+

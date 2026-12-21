@@ -74,13 +74,14 @@ Time categories (mutually exclusive, sum to the shift window):
 
 **2. Pose and hand tracking**
 * ✅ Existing tool recognition preserved unchanged.
-* ❌ Whole-body 133-keypoint pose, 21 points per hand, smoothing, model comparison on plant footage: Phase 2 (candidate RTMPose-WholeBody via `rtmlib`/ONNX on the RTX 2060).
+* 🟡 Skeleton features (`brothereye/pose_features.py`): One-Euro smoothing, masked missing landmarks, size/position normalisation, joint angles, wrist speeds, hand-to-tool distance, behind a `PoseBackend`/`KeypointLayout` interface that already knows the 133-point COCO-WholeBody layout (Phase 2).
+* ❌ Whole-body 133-keypoint model with 21 points per hand and its comparison on plant footage: needs approved downloads – see [phase2-plan.md](phase2-plan.md).
 
 **3. Real-time action recognition**
 * ✅ Confidence recorded per action segment (`recognized_actions`) and shown on the dashboard.
 * ✅ Uncertain → UNKNOWN; start of WORKING needs `work_confirm_n` hits within `work_confirm_window_s` (≤ 1 s by default); end back-dated to the last evidence.
 * ✅ Multiple operators/cameras: one state machine per registered operator, per-camera trackers.
-* ❌ Temporal skeleton model (ST-GCN / PoseC3D / GRU / TCN benchmark): Phase 2.
+* 🟡 Temporal skeleton models (GRU and TCN, `training/temporal_model.py`) with leave-recordings-out evaluation – first measured results in [phase2-progress.md](phase2-progress.md); not wired into live inference. ST-GCN / PoseC3D need the whole-body data first.
 
 **4. Activity and inactivity detection** – ✅ all items. Interval-based time, presence vs work vs idle vs break vs away vs unknown, configurable thresholds, freshness (`max_prediction_age_s`), heartbeats, camera downtime recorded as unobservable, no time from stale predictions, overlap-proof storage. 🟡 "Stationary work vs inactivity using fingers" needs the Phase 2 hand model; today a confident work action from the existing models is required.
 
@@ -98,7 +99,7 @@ Time categories (mutually exclusive, sum to the shift window):
 
 **8. Inactivity and technical alerts** – ✅ low priority by default, one alert per inactivity episode (deduplicated, updated, auto-resolved), last work action and time, inactivity start vs detection time, duration, status, confidence, acknowledge/resolve with who and when, suppressed during breaks (manual or scheduled) and outside shifts, never escalated. Technical alerts are separate (CameraOffline, CameraFrozen, AIStale, AIOffline).
 
-**9. Break management** – ✅ manual start/end (scheduled or unscheduled), scheduled break windows in settings, AI *suggestions* that need confirmation, confirm/reject, corrections, record with id, operator, shift, type, origin, times, confirmation status; no overlapping confirmed breaks; persisted; disappearing never means break by itself. 🟡 Operators cannot start their own break from a kiosk yet – a supervisor (admin) does it on the operator page.
+**9. Break management** – ✅ manual start/end (scheduled or unscheduled), scheduled break windows in settings, AI *suggestions* that need confirmation, confirm/reject, corrections, record with id, operator, shift, type, origin, times, confirmation status; no overlapping confirmed breaks; persisted; disappearing never means break by itself. ✅ Operators can start and end their own break once the administrator links their sign-in account (Phase 2; `/api/me/breaks/*`, "My break" on the Operators page).
 
 **10. Operators dashboard** – ✅ id, name, live status (with "no fresh data"), action + confidence, station, camera, last work, shift times, totals for the 5 categories that add up to the elapsed time, break count, current duration, open/historical alerts, recognized actions, second-level timeline, audit trail, date filter; list filters by name, status, workstation/camera. Totals come from the same intervals as the API (one source of truth).
 
@@ -141,8 +142,8 @@ models were run on a demo video for ~2 min, then all fixtures were deleted again
 
 ## 4b. Known limitations of Phase 1
 
-* `POST /api/alerts/recompute` (legacy) still reads `activity_logs`, which the AI no longer writes.
-  It must be moved to `operator_state_intervals` or removed.
+* ~~`POST /api/alerts/recompute` still reads `activity_logs`~~ – fixed in Phase 2: it now reads
+  status intervals and `cycle_logs` (see [phase2-progress.md](phase2-progress.md)).
 * Attribution without biometrics depends on the station plan: an unplanned person, two people in
   one zone, or a missing plan gives *unknown* time, never someone else's time.
 * Old `CamX_OpN` rows in `activity_state` / `activity_logs` were not migrated: they cannot be tied
