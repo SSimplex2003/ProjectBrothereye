@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation"
 import { ArrowLeft, RefreshCw, User, Coffee, LogOut, LogIn, Check, X } from "lucide-react"
 import { PageHeader } from "@/components/page-header"
 import { useAuth } from "@/components/auth-provider"
-import { canEdit, canHandleAlerts } from "@/lib/auth-client"
+import { canEdit, canHandleAlerts, listMembers } from "@/lib/auth-client"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -16,6 +16,7 @@ import { useToast } from "@/hooks/use-toast"
 import {
   correctOperatorPeriod,
   fetchMonitoringSettings,
+  linkOperatorAccount,
   fetchOperatorActions,
   fetchOperatorSummary,
   fetchOperatorTimeline,
@@ -45,11 +46,12 @@ export default function OperatorDetailPage({ params }: { params: Promise<{ name:
   const router = useRouter()
   const { user } = useAuth()
   const editable = canEdit(user)
+  const { data: members } = useSWR(editable ? "members" : null, listMembers, { shouldRetryOnError: false })
   const handlesAlerts = canHandleAlerts(user)
   const { toast } = useToast()
   const [date, setDate] = useState("")
 
-  const { data: operators, error: listError } = useSWR("operators-all", () => fetchOperators(true))
+  const { data: operators, error: listError, mutate: refreshOperators } = useSWR("operators-all", () => fetchOperators(true))
   const { data: monitoring } = useSWR("monitoring-settings", fetchMonitoringSettings, { shouldRetryOnError: false })
   const expectedBreakS = typeof monitoring?.settings.expected_break_minutes === "number" ? monitoring.settings.expected_break_minutes * 60 : null
   const op = useMemo(
@@ -187,6 +189,31 @@ export default function OperatorDetailPage({ params }: { params: Promise<{ name:
                           <LogOut className="h-4 w-4" /> Check out
                         </Button>
                       )}
+                    </div>
+                  )}
+                  {editable && op.active && members && (
+                    <div className="space-y-1 pt-2">
+                      <Label htmlFor="op-account">Sign-in account (lets this operator start and end their own breaks)</Label>
+                      <select
+                        id="op-account"
+                        className="h-9 w-full rounded-md border border-input bg-transparent px-2 text-sm"
+                        value={op.user_id ?? ""}
+                        onChange={(e) =>
+                          run(e.target.value ? "Account linked" : "Account unlinked", async () => {
+                            await linkOperatorAccount(op.id, e.target.value ? Number(e.target.value) : null)
+                            await refreshOperators()
+                          })
+                        }
+                      >
+                        <option value="">No account</option>
+                        {members.members
+                          .filter((m) => m.is_active)
+                          .map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {m.email}
+                            </option>
+                          ))}
+                      </select>
                     </div>
                   )}
                 </CardContent>

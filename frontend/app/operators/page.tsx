@@ -3,7 +3,7 @@
 import { useState } from "react"
 import Link from "next/link"
 import useSWR from "swr"
-import { RefreshCw, UserPlus, Archive } from "lucide-react"
+import { RefreshCw, UserPlus, Archive, Coffee } from "lucide-react"
 import { PageHeader } from "@/components/page-header"
 import { useAuth } from "@/components/auth-provider"
 import { canEdit } from "@/lib/auth-client"
@@ -14,7 +14,7 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { useToast } from "@/hooks/use-toast"
-import { archiveOperator, fetchOperators, registerOperator } from "@/lib/api"
+import { archiveOperator, fetchMyOperator, fetchOperators, myBreak, registerOperator } from "@/lib/api"
 import { OperatorStatusBadge, formatClock, formatDuration } from "@/components/operators/status"
 
 export default function OperatorsPage() {
@@ -26,6 +26,19 @@ export default function OperatorsPage() {
   const [code, setCode] = useState("")
   const [consent, setConsent] = useState(false)
   const [busy, setBusy] = useState(false)
+  const { data: me, mutate: refreshMe } = useSWR("me-operator", fetchMyOperator, { refreshInterval: 10000, shouldRetryOnError: false })
+
+  async function toggleMyBreak() {
+    const onBreak = !!me?.break
+    try {
+      await myBreak(onBreak ? "end" : "start", onBreak ? undefined : { break_type: "unscheduled" })
+      toast({ title: onBreak ? "Break ended" : "Break started" })
+      refreshMe()
+      mutate()
+    } catch (err) {
+      toast({ title: "Not changed", description: (err as Error).message, variant: "destructive" })
+    }
+  }
   const [filterText, setFilterText] = useState("")
   const [filterStatus, setFilterStatus] = useState("")
   const [filterPlace, setFilterPlace] = useState("")
@@ -77,6 +90,22 @@ export default function OperatorsPage() {
       </PageHeader>
 
       <div className="space-y-6 p-8">
+        {me?.operator && (
+          <Card>
+            <CardHeader>
+              <CardTitle>My break</CardTitle>
+              <CardDescription>
+                Signed in as operator {me.operator.display_name}
+                {me.break ? ` · on break since ${formatClock(me.break.start_ts)}` : me.status ? ` · ${me.status}` : ""}
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <Button onClick={toggleMyBreak} className="gap-2">
+                <Coffee className="h-4 w-4" /> {me.break ? "End my break" : "Start my break"}
+              </Button>
+            </CardContent>
+          </Card>
+        )}
         {error && (
           <div className="rounded-lg border border-destructive/50 bg-destructive/10 p-4 text-destructive">
             Failed to load operators: {(error as Error).message}

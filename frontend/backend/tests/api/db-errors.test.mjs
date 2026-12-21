@@ -24,6 +24,9 @@ after(async () => {
 })
 
 const CALLS = [
+  ["GET", "/api/me/operator"],
+  ["POST", "/api/me/breaks/start", {}],
+  ["POST", "/api/me/breaks/end", {}],
   ["GET", "/api/cameras"],
   ["GET", "/api/cameras/1"],
   ["POST", "/api/cameras", { name: "c1", stream_url: "rtsp://10.0.0.5/a" }],
