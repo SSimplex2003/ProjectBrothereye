@@ -37,12 +37,29 @@ withdrawal (implemented), a DPIA under GDPR (biometric data is special-category 
 
 Current count (manifest): cutting 1, measure 2, milling 0, place_part 2, screwing ~12.
 
-| Source | Licence (verify) | Suitability |
+Searched 2026-12-21 for footage that may legally be used to **train** a model:
+
+| Source | Training use | Notes |
 |---|---|---|
-| **Own plant recordings** with operator consent | Yours | Best: same cameras, tools, lighting. ~20 short sessions per action, several operators, varied angles |
-| Stock footage (the existing `*-utc.mov/mp4` clips look like stock-library downloads) | Per-licence; training use must be allowed | Check the licence of the clips already in `actions_dataset/` and record it in `manifest.csv` |
-| Academic assembly datasets (e.g. Assembly101, IKEA ASM, HA-ViD) | Typically non-commercial (CC BY-NC variants) | Research/benchmark only unless licensed |
-| Kinetics / YouTube-derived sets | YouTube terms, not redistributable | Not suitable |
+| Pexels | **No** – terms prohibit unauthorised use "for machine learning purposes" | Written permission from Pexels needed |
+| Pixabay | **No** – its IP guide says content may not train ML models | |
+| Envato Elements / similar stock | **Unclear – check before keeping** | The current `*-utc.mov/mp4` clips are named like stock-library downloads; their licence is not recorded in the manifest. Envato routes AI use through separate "AI Product Terms". If they were not licensed for training they should be replaced. |
+| Wikimedia Commons (CC0 / CC BY / CC BY-SA) | Yes, with attribution | Very few matching clips: some CNC milling and sawmill footage, mostly machine close-ups, no operator body |
+| MIAM dataset (CEERI) | CC BY 4.0 announced | Third-person camera, includes screwing and taking/putting parts; access via the authors' site, not verified |
+| IMPACT dataset | CC BY 4.0, text says "academic and research use" | Angle-grinder assembly, cameras not framed on the whole body |
+| HA-ViD, Assembly101, IKEA ASM, Kaggle HATREC | No – non-commercial (CC BY-NC…) | Research only |
+| Egocentric sets (VerboseTechLabs, Ego4D) | Varies | Head-mounted view: the worker's body is not visible, useless for skeletons |
+
+**Conclusion: nothing usable exists for cutting, measuring or milling.** Own recordings
+are the only realistic source – see [recording-guide.md](recording-guide.md)
+(≈ 2 hours of filming).
+
+**Generated data.** Fully synthetic video (game-engine or video-generation models) is
+not used: it needs further downloads, and models learned from it transfer poorly to
+real cameras. What *is* generated instead: `temporal_model.py train --augment N`
+derives extra training sequences from the real recordings (mirrored left/right,
+faster/slower, rescaled, jittered). They are used for training only and never for
+evaluation; they do not replace missing recordings.
 
 ## 4. Note on an existing licence
 
@@ -54,5 +71,6 @@ Ultralytics Enterprise licence. Worth checking before a commercial rollout.
 
 1. ~~Approve `rtmlib` + `onnxruntime-gpu` and the RTMW model~~ – done, benchmarked.
    Next: decide whether to pursue RTMW for live use (weight licence, GPU budget).
-2. Decide the video source: plant recordings (recommended) and/or licensed stock.
+2. Film at the plant following [recording-guide.md](recording-guide.md); check the
+   licence of the stock clips already in `actions_dataset/`.
 3. Decide whether to pursue biometric identity at all (consent, DPIA, model licence).

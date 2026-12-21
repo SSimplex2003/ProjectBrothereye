@@ -300,3 +300,9 @@ recordings. `extract --data … --pose-model … --cache file.npz`, then
 `train --cache file.npz --report report.json [--seed N --epochs 30]`. Results and their
 limits: [phase2-progress.md](phase2-progress.md). Not used by live inference.
 
+Whole-body (hands) extraction: add `--wholebody` (needs rtmlib + onnxruntime-gpu).
+`train --augment N` adds N derived copies (mirror, speed, scale, jitter) of each
+training window; `--save-dir DIR` saves `gru.pt` / `tcn.pt`; `--final` trains on every
+recording (evaluate with several `--seed` runs first). The current models and their
+skeleton cache are in `AI/runs/temporal/`; load with `temporal_model.load_model`.
+

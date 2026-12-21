@@ -75,7 +75,7 @@ Time categories (mutually exclusive, sum to the shift window):
 **2. Pose and hand tracking**
 * ✅ Existing tool recognition preserved unchanged.
 * 🟡 Skeleton features (`brothereye/pose_features.py`): One-Euro smoothing, masked missing landmarks, size/position normalisation, joint angles, wrist speeds, hand-to-tool distance, behind a `PoseBackend`/`KeypointLayout` interface that already knows the 133-point COCO-WholeBody layout (Phase 2).
-* 🟡 Whole-body 133-keypoint model with 21 points per hand: RTMW (rtmlib/ONNX) integrated as `WholeBodyBackend` and benchmarked against YOLOv8n-pose on the dataset ([phase2-progress.md](phase2-progress.md)); not in live inference (weight licence, GPU budget), not yet tested on plant footage.
+* ✅ Whole-body 133-keypoint pose with 21 points per hand in live inference: RTMW-m on the tracked people in the station zone, YOLO kept for tracking ([phase2-progress.md](phase2-progress.md)). 🟡 Not yet checked on plant footage; weight licence open.
 
 **3. Real-time action recognition**
 * ✅ Confidence recorded per action segment (`recognized_actions`) and shown on the dashboard.

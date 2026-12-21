@@ -84,8 +84,53 @@ commercially usable data).
 Reproduce: `AI\.venv-pose\Scripts\python.exe AI\training\pose_benchmark.py --backend rtmw-lightweight --report rtmw.json`
 (and `--backend yolo` with `.venv`).
 
-## Blocked (needs your approval) – see [phase2-plan.md](phase2-plan.md)
+## Live inference uses RTMW (2026-12-21)
 
-* Using RTMW in live inference: weight licence, and GPU budget (above).
+Decision: use the whole-body model live. YOLOv8n-pose still detects and **tracks**
+people (operator attribution depends on its track ids); RTMW-m then runs on the box of
+each tracked person inside the station zone (largest first, at most
+`WHOLEBODY_MAX_PEOPLE` = 2), without its own detector: ≈ 21 ms per person on the
+RTX 2060 instead of 104 ms per frame. Its body points replace YOLO's where found and
+both hands (21 points each) are added and drawn. `ENABLE_WHOLEBODY=0` turns it off;
+if rtmlib/onnxruntime are missing the server logs a warning and runs on YOLO only.
+Code: `AI/brothereye/wholebody.py`. Installed in the AI runtime `.venv`:
+`onnxruntime-gpu` 1.23.2, `rtmlib` 0.0.16 (without dependencies), `tqdm`.
+The licence caveat on the RTMW weights (above) still applies before commercial use.
+
+## Temporal models with hand features, saved in git
+
+Re-extracted with the live pipeline (YOLO tracking + RTMW): 572 windows (was 425),
+8 hand features added (per hand: position relative to the wrist, finger spread, seen).
+Same held-out protocol, 3 seeds, mean:
+
+| Features | GRU acc / bal. acc / macro F1 | TCN acc / bal. acc / macro F1 |
+|---|---|---|
+| Body only (YOLO, above) | 46 / 35 / 29 % | 43 / 33 / 28 % |
+| Body + hands (RTMW) | 54 / 31 / 32 % | 27 / 17 / 19 % |
+| Body + hands + augmentation ×4 | 41 / 24 / 22 % | 19 / 17 / 12 % |
+
+Single seeds range from 8 % to 74 %, so none of these differences is reliable; the
+data gap (one usable recording for cutting and place_part) dominates. Augmentation
+(mirroring, speed, scale, jitter – training windows only) **made results worse** here
+and stays off by default (`--augment 0`).
+
+Saved so nothing has to be re-extracted or retrained (`AI/runs/temporal/`, ≈ 0.7 MB):
+`gru.pt`, `tcn.pt` (trained on all recordings with `--final`), the skeleton cache
+`skeleton_cache_wholebody.npz`, `evaluation.json` (all held-out runs above) and
+`final_report.json`. Load with `temporal_model.load_model(path)`. They are **not** used
+by live inference: at this accuracy they would mislabel most work.
+
+## Training data: what can be found, and generated
+
+See [phase2-plan.md](phase2-plan.md#3-training-videos--20-distinct-recordings-per-action):
+Pexels and Pixabay forbid machine-learning use, research datasets are non-commercial,
+and nothing licensed covers cutting, measuring or milling. The way forward is filming
+at the plant: [recording-guide.md](recording-guide.md).
+
+## Blocked / needs a decision
+
+* Licence of the RTMW weights for commercial use.
+* Licence of the stock clips already in `actions_dataset/` (not recorded).
+* Plant recordings (≈ 20 per action).
 * More training video per action.
 * Biometric identity (consent, DPIA, commercially usable model licence).
