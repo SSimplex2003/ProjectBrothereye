@@ -85,7 +85,8 @@ Element.prototype.scrollIntoView ??= function () {}
 Element.prototype.hasPointerCapture ??= () => false
 Element.prototype.releasePointerCapture ??= function () {}
 window.HTMLElement.prototype.scrollTo ??= function () {}
-URL.createObjectURL ??= () => "blob:test"
+// jsdom has no blob URLs, and Vitest 5's own createObjectURL cannot read jsdom 31 Blobs.
+URL.createObjectURL = () => "blob:test"
 URL.revokeObjectURL ??= () => {}
 
 const assign = vi.fn()

@@ -155,3 +155,27 @@ test("camera access gate for each kind of user", async () => {
     r.unmount()
   }
 })
+
+test("camera tile: activity colours and delete on hover with confirmation", async () => {
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  const cam = { id: "Line9", label: "Line 9", connected: true, fps: 10, error: null, started_at: null } as any
+  for (const activity of ["working", "break", "moving", "screwing"]) {
+    const t = render(<CameraTile camera={cam} latestActivity={activity} />)
+    expect(t.container.textContent).toContain(activity)
+    t.unmount()
+  }
+  const onDelete = vi.fn()
+  const t = render(<CameraTile camera={cam} latestActivity="work" onDelete={onDelete} />)
+  const { fireEvent } = await import("@testing-library/react")
+  fireEvent.mouseEnter(t.container.firstElementChild as HTMLElement)
+  const del = await waitFor(() => {
+    const b = t.container.querySelector("button.bottom-2") as HTMLElement | null
+    expect(b).not.toBeNull()
+    return b!
+  })
+  await user.click(del)
+  const dlg = await screen.findByRole("alertdialog")
+  await user.click(within(dlg).getAllByRole("button").at(-1)!)
+  expect(onDelete).toHaveBeenCalled()
+  t.unmount()
+})
