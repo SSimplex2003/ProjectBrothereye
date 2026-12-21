@@ -15,9 +15,11 @@ use in a commercial product.
 | **MediaPipe Holistic / Holistic Landmarker** | 33 body + 2×21 hand + face mesh | Apache-2.0 | small (tens of MB) | Lighter, CPU-friendly; single person per instance, weaker with distance and occlusion; a fallback / comparison |
 | Keep **YOLOv8n-pose** (current) | 17 body points, no hands | AGPL-3.0 (Ultralytics) | 6 MB | Baseline for the comparison |
 
-Needed packages: `rtmlib`, `onnxruntime-gpu` (and `mediapipe` for the comparison).
-Plan: benchmark all three on plant footage – fps on the RTX 2060, keypoint confidence,
-share of frames with both hands found – then switch `PoseBackend`.
+**Status 2026-12-21:** `rtmlib` + `onnxruntime-gpu` installed (approved) and RTMW
+benchmarked against YOLOv8n-pose on the dataset videos – results in
+[phase2-progress.md](phase2-progress.md#measured-whole-body-pose-rtmw-against-yolov8n-pose).
+MediaPipe was not installed. Open: weight licence for production, GPU budget, and a
+test on real plant footage.
 
 ## 2. Identity (face + body re-identification) – only with consent
 
@@ -50,7 +52,7 @@ Ultralytics Enterprise licence. Worth checking before a commercial rollout.
 
 ## Decision needed
 
-1. Approve installing `rtmlib` + `onnxruntime-gpu` (+ `mediapipe`) and downloading the
-   RTMW whole-body ONNX model for the benchmark.
+1. ~~Approve `rtmlib` + `onnxruntime-gpu` and the RTMW model~~ – done, benchmarked.
+   Next: decide whether to pursue RTMW for live use (weight licence, GPU budget).
 2. Decide the video source: plant recordings (recommended) and/or licensed stock.
 3. Decide whether to pursue biometric identity at all (consent, DPIA, model licence).

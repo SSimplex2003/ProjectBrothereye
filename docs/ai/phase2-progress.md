@@ -48,8 +48,44 @@ Reproduce:
 .venv\Scripts\python.exe AI\training\temporal_model.py train --cache skeleton_cache.npz --report temporal_report.json --seed 0
 ```
 
+## Measured: whole-body pose (RTMW) against YOLOv8n-pose
+
+Approved and installed on 2026-12-21: `rtmlib` 0.0.16 and `onnxruntime-gpu` 1.23.2 in a
+separate environment `AI/.venv-pose` (not committed; it reuses the CUDA 12 / cuDNN 9
+DLLs of the torch wheel in `.venv`). Models (≈ 480 MB, in `%USERPROFILE%\.cache\rtmlib`):
+RTMW-m + YOLOX-tiny ("lightweight") and RTMW-l + YOLOX-m ("balanced"), 133 keypoints
+incl. 2 × 21 hand points. Same 4,521 frames (19 videos, 10 fps, ≤ 960 px wide):
+
+| Model | Person found | Body located | Wrist found | Hand found (≥ 11/21 pts) | ms / frame (mean, p95) |
+|---|---|---|---|---|---|
+| YOLOv8n-pose (current) | 90.2 % | 63.2 % | 79.7 % | – (no hand points) | 29, 41 |
+| RTMW lightweight | 99.2 % | 78.8 % | 90.4 % | 93.8 % | 104, 173 |
+| RTMW balanced | 99.9 % | 80.8 % | 94.0 % | 95.7 % | 412, 547 |
+
+"Found" means the model reported the point with score ≥ 0.3, **not** that it is
+correct: the dataset has no keypoint labels, so accuracy is not measured. Per video,
+RTMW is much better on people seen from behind or partly occluded (e.g. 18 → 100 %
+body on one screwing clip, 8 → 75 % on a place_part clip) but **worse** on two
+close-up screwdriver clips (79–85 % → 40–63 % body), where only hands and forearms
+are visible.
+
+Speed: on the RTX 2060 one RTMW-m call is ≈ 24 ms on CUDA (≈ 119 ms on CPU) and is
+run once per detected person, plus the detector (≈ 25 ms). At 104 ms/frame the
+lightweight model allows ≈ 10 fps for one camera; balanced allows ≈ 2.4 fps. Live
+inference today handles several cameras with YOLO at ≈ 29 ms/frame, so RTMW
+lightweight fits only a single camera or a reduced frame rate on this GPU.
+
+Licence: rtmlib and the RTMPose code are Apache-2.0. The RTMW weights were trained on
+14 datasets ("Cocktail14"), several of them research-only (e.g. AI Challenger, Halpe,
+UBody); rtmlib itself warns such weights may be subject to different terms.
+**Benchmarking is fine; production use needs this cleared** (or weights trained on
+commercially usable data).
+
+Reproduce: `AI\.venv-pose\Scripts\python.exe AI\training\pose_benchmark.py --backend rtmw-lightweight --report rtmw.json`
+(and `--backend yolo` with `.venv`).
+
 ## Blocked (needs your approval) – see [phase2-plan.md](phase2-plan.md)
 
-* Whole-body 133-point pose with hands (RTMW via `rtmlib` + `onnxruntime-gpu`).
+* Using RTMW in live inference: weight licence, and GPU budget (above).
 * More training video per action.
 * Biometric identity (consent, DPIA, commercially usable model licence).
