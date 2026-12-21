@@ -282,3 +282,19 @@ def test_inference_cadence_comes_from_org_settings(monkeypatch):
         raise RuntimeError("db")
     reg.settings_for = broken
     assert _worker(registry=reg, org_id=1)._infer_every() == (4, 8)  # degrade to config
+
+
+def test_process_runs_whole_body_pose_on_the_zone_people():
+    from brothereye.wholebody import WholeBodyRefiner
+
+    seen = []
+
+    def model(frame, boxes):
+        seen.append(len(boxes))
+        n = len(boxes)
+        return np.full((n, 133, 2), 20.0), np.full((n, 133), 0.9)
+
+    w = _worker(zone=(0, 0, 400, 300), wholebody=WholeBodyRefiner(model))
+    out, _ = w._process(np.full((240, 320, 3), 50, np.uint8), scale=1.0)
+    assert seen and seen[0] >= 1
+    assert out is not None

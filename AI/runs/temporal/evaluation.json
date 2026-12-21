@@ -1,0 +1,192 @@
+{
+  "what": "Held-out results behind AI/runs/temporal/{gru,tcn}.pt. Each run trains on 70% of recordings and tests on the other 30% (split by recording, 3 seeds). The saved models are then retrained on all recordings (--final), so these numbers are the best available estimate of their accuracy on unseen video.",
+  "date": "2026-12-21",
+  "pose": "yolov8n-pose + rtmw-m (hands)",
+  "windows_total": 572,
+  "runs": {
+    "augment0_seed0": {
+      "test_windows": {
+        "cutting": 0,
+        "measure": 49,
+        "place_part": 8,
+        "screwing": 185
+      },
+      "test_videos": [
+        "measure/carpenter-measuring-wooden-board-with-tape-measure-2026-01-22-10-45-17-utc.mov",
+        "place_part/employee-assembles-part-for-control-skid-at-table-2025-12-17-22-34-03-utc.mov",
+        "screwing/303_UDExMjIxMTE.mov",
+        "screwing/technician-tightening-screw-close-up-2025-12-17-16-21-37-utc.mp4",
+        "screwing/technician-tightening-screw-close-up-2025-12-17-16-21-39-utc.mp4",
+        "screwing/young-man-assembles-home-furniture-screwing-the-s-2025-12-17-20-22-51-utc.mp4",
+        "screwing/young-worker-in-shirt-and-overalls-assembles-elect-2025-12-17-10-02-14-utc.mov"
+      ],
+      "gru": {
+        "accuracy": 0.7355371900826446,
+        "balanced_accuracy": 0.44031531531531537,
+        "macro_f1": 0.46706675557531296
+      },
+      "tcn": {
+        "accuracy": 0.07851239669421488,
+        "balanced_accuracy": 0.0740990990990991,
+        "macro_f1": 0.06244663382594418
+      }
+    },
+    "augment0_seed1": {
+      "test_windows": {
+        "cutting": 0,
+        "measure": 48,
+        "place_part": 58,
+        "screwing": 173
+      },
+      "test_videos": [
+        "measure/Taller 15 Photo JPEG.mov",
+        "place_part/fullhdmain16.mov",
+        "screwing/303_UDExMjIwOTc.mov",
+        "screwing/a-furniture-assembler-screws-the-screws-with-a-rat-2025-12-17-17-24-12-utc.mov",
+        "screwing/technician-tightening-small-screw-with-screwdriver-2026-01-22-02-34-54-utc.mov",
+        "screwing/young-worker-in-shirt-and-overalls-assembles-elect-2025-12-17-10-02-14-utc.mov"
+      ],
+      "gru": {
+        "accuracy": 0.6379928315412187,
+        "balanced_accuracy": 0.3620689655172414,
+        "macro_f1": 0.33284532799095906
+      },
+      "tcn": {
+        "accuracy": 0.35125448028673834,
+        "balanced_accuracy": 0.2193874161185303,
+        "macro_f1": 0.2718908833558515
+      }
+    },
+    "augment0_seed2": {
+      "test_windows": {
+        "cutting": 0,
+        "measure": 48,
+        "place_part": 58,
+        "screwing": 200
+      },
+      "test_videos": [
+        "measure/Taller 15 Photo JPEG.mov",
+        "place_part/fullhdmain16.mov",
+        "screwing/303_UDExMjIwOTc.mov",
+        "screwing/Clip.mov",
+        "screwing/vertical-of-man-drilling-metal-fittings-2025-12-17-14-25-45-utc.h264.mp4",
+        "screwing/young-man-assembles-home-furniture-screwing-the-s-2025-12-17-20-22-51-utc.mp4"
+      ],
+      "gru": {
+        "accuracy": 0.2581699346405229,
+        "balanced_accuracy": 0.13982758620689656,
+        "macro_f1": 0.17283831565413052
+      },
+      "tcn": {
+        "accuracy": 0.38235294117647056,
+        "balanced_accuracy": 0.21132183908045976,
+        "macro_f1": 0.2449767937963043
+      }
+    },
+    "augment4_seed0": {
+      "test_windows": {
+        "cutting": 0,
+        "measure": 49,
+        "place_part": 8,
+        "screwing": 185
+      },
+      "test_videos": [
+        "measure/carpenter-measuring-wooden-board-with-tape-measure-2026-01-22-10-45-17-utc.mov",
+        "place_part/employee-assembles-part-for-control-skid-at-table-2025-12-17-22-34-03-utc.mov",
+        "screwing/303_UDExMjIxMTE.mov",
+        "screwing/technician-tightening-screw-close-up-2025-12-17-16-21-37-utc.mp4",
+        "screwing/technician-tightening-screw-close-up-2025-12-17-16-21-39-utc.mp4",
+        "screwing/young-man-assembles-home-furniture-screwing-the-s-2025-12-17-20-22-51-utc.mp4",
+        "screwing/young-worker-in-shirt-and-overalls-assembles-elect-2025-12-17-10-02-14-utc.mov"
+      ],
+      "gru": {
+        "accuracy": 0.34710743801652894,
+        "balanced_accuracy": 0.2613715756572899,
+        "macro_f1": 0.22345884223458845
+      },
+      "tcn": {
+        "accuracy": 0.2396694214876033,
+        "balanced_accuracy": 0.34954954954954953,
+        "macro_f1": 0.14717931785107188
+      }
+    },
+    "augment4_seed1": {
+      "test_windows": {
+        "cutting": 0,
+        "measure": 48,
+        "place_part": 58,
+        "screwing": 173
+      },
+      "test_videos": [
+        "measure/Taller 15 Photo JPEG.mov",
+        "place_part/fullhdmain16.mov",
+        "screwing/303_UDExMjIwOTc.mov",
+        "screwing/a-furniture-assembler-screws-the-screws-with-a-rat-2025-12-17-17-24-12-utc.mov",
+        "screwing/technician-tightening-small-screw-with-screwdriver-2026-01-22-02-34-54-utc.mov",
+        "screwing/young-worker-in-shirt-and-overalls-assembles-elect-2025-12-17-10-02-14-utc.mov"
+      ],
+      "gru": {
+        "accuracy": 0.5806451612903226,
+        "balanced_accuracy": 0.31977941665005644,
+        "macro_f1": 0.27881297446514836
+      },
+      "tcn": {
+        "accuracy": 0.12903225806451613,
+        "balanced_accuracy": 0.06936416184971099,
+        "macro_f1": 0.09266409266409266
+      }
+    },
+    "augment4_seed2": {
+      "test_windows": {
+        "cutting": 0,
+        "measure": 48,
+        "place_part": 58,
+        "screwing": 200
+      },
+      "test_videos": [
+        "measure/Taller 15 Photo JPEG.mov",
+        "place_part/fullhdmain16.mov",
+        "screwing/303_UDExMjIwOTc.mov",
+        "screwing/Clip.mov",
+        "screwing/vertical-of-man-drilling-metal-fittings-2025-12-17-14-25-45-utc.h264.mp4",
+        "screwing/young-man-assembles-home-furniture-screwing-the-s-2025-12-17-20-22-51-utc.mp4"
+      ],
+      "gru": {
+        "accuracy": 0.2908496732026144,
+        "balanced_accuracy": 0.15241379310344827,
+        "macro_f1": 0.17140255009107466
+      },
+      "tcn": {
+        "accuracy": 0.19934640522875818,
+        "balanced_accuracy": 0.10166666666666667,
+        "macro_f1": 0.11487758945386063
+      }
+    }
+  },
+  "mean": {
+    "augment0": {
+      "gru": {
+        "accuracy": 0.5439,
+        "balanced_accuracy": 0.3141,
+        "macro_f1": 0.3243
+      },
+      "tcn": {
+        "accuracy": 0.2707,
+        "balanced_accuracy": 0.1683,
+        "macro_f1": 0.1931
+      }
+    },
+    "augment4": {
+      "gru": {
+        "accuracy": 0.4062,
+        "balanced_accuracy": 0.2445,
+        "macro_f1": 0.2246
+      },
+      "tcn": {
+        "accuracy": 0.1893,
+        "balanced_accuracy": 0.1735,
+        "macro_f1": 0.1182
+      }
+    }
+  }
+}

@@ -12,6 +12,7 @@ const isId = (v) => /^[1-9][0-9]{0,9}$/.test(String(v)) && Number(v) <= 21474836
 const isISODate = (s) => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s)
 const STATUSES = ["WORKING", "IDLE", "ON_BREAK", "AWAY", "SHIFT_ENDED", "UNKNOWN", "TRACKING_LOST", "CAMERA_OFFLINE"]
 const actorOf = (req) => `user:${req.user.id}`
+const breakTypeOf = (req) => req.body?.break_type ?? "unscheduled"
 
 const INTERVAL_COLS = `id, status, start_ts, end_ts, last_evidence_ts, source, reason, confidence, action, camera_ai_id, station_id`
 
@@ -173,7 +174,7 @@ export function createOperatorsRouter({ pool, logDbError }) {
       const settings = await loadSettings(pool, org(req))
       const archived = req.query.include_archived === "1"
       const r = await pool.query(
-        `SELECT o.id, o.display_name, o.employee_code, o.active, o.biometric_consent, o.created_at,
+        `SELECT o.id, o.display_name, o.employee_code, o.active, o.biometric_consent, o.created_at, o.user_id,
                 i.status, i.start_ts, i.end_ts, i.last_evidence_ts, i.source, i.action, i.confidence,
                 i.camera_ai_id, i.station_id, st.name AS station_name, c.name AS camera_name,
                 (SELECT MAX(COALESCE(w.end_ts, w.last_evidence_ts)) FROM operator_state_intervals w
@@ -213,6 +214,7 @@ export function createOperatorsRouter({ pool, logDbError }) {
             station_name: row.station_name,
             last_work_ts: row.last_work_ts,
             open_alerts: row.open_alerts,
+            user_id: row.user_id,
           }
         }),
       )
@@ -252,17 +254,32 @@ export function createOperatorsRouter({ pool, logDbError }) {
       if (!name || name.length > 100) return res.status(400).json({ error: "display_name must be 1-100 characters" })
       const code = req.body?.employee_code === undefined ? op.employee_code : req.body.employee_code ? String(req.body.employee_code).slice(0, 50) : null
       const consent = req.body?.biometric_consent === undefined ? op.biometric_consent : req.body.biometric_consent === true
+      // Sign-in account of the operator (self-service breaks): an account of this organization, or null.
+      let userId = op.user_id ?? null
+      if (req.body?.user_id !== undefined) {
+        userId = req.body.user_id === null ? null : req.body.user_id
+        if (userId !== null) {
+          if (!isId(userId)) return res.status(400).json({ error: "user_id must be an account id or null" })
+          const u = await pool.query("SELECT id FROM users WHERE id = $1 AND organization_id = $2 AND is_active", [userId, org(req)])
+          if (!u.rows[0]) return res.status(400).json({ error: "No such active account in your organization" })
+        }
+      }
       const r = await pool.query(
         `UPDATE operators SET display_name = $1, employee_code = $2, biometric_consent = $3,
-                consent_recorded_at = CASE WHEN $3 AND NOT biometric_consent THEN NOW() WHEN NOT $3 THEN NULL ELSE consent_recorded_at END
+                consent_recorded_at = CASE WHEN $3 AND NOT biometric_consent THEN NOW() WHEN NOT $3 THEN NULL ELSE consent_recorded_at END,
+                user_id = $5
           WHERE id = $4 RETURNING *`,
-        [name, code, consent, op.id],
+        [name, code, consent, op.id, userId],
       )
       // Withdrawn consent: biometric data is deleted at once.
       if (!consent) await pool.query("DELETE FROM operator_identity_profiles WHERE operator_id = $1", [op.id])
       res.json(r.rows[0])
     } catch (e) {
-      if (e?.code === "23505") return res.status(409).json({ error: "An operator with this name is already registered" })
+      if (e?.code === "23505") {
+        return res.status(409).json({
+          error: /user_id/.test(`${e.constraint ?? ""} ${e.detail ?? ""}`) ? "This account is already linked to another operator" : "An operator with this name is already registered",
+        })
+      }
       fail(res, "Failed to update operator", e)
     }
   })
@@ -400,36 +417,56 @@ export function createOperatorsRouter({ pool, logDbError }) {
   })
 
   // ---- breaks, check-in / check-out --------------------------------------------------
+  // Break start/end, shared by the supervisor routes and the operator's own (/me) routes.
+  async function startBreak(db, req, op, type, who) {
+    if (!op.active) throw new HttpError(409, "Operator is archived")
+    const open = await db.query(
+      "SELECT id FROM break_sessions WHERE operator_id = $1 AND confirmation_status = 'confirmed' AND end_ts IS NULL",
+      [op.id],
+    )
+    if (open.rows[0]) throw new HttpError(409, "A break is already running")
+    const settings = await loadSettings(db, org(req))
+    const shifts = await plannedShifts(db, org(req), op.display_name, dateIn(settings.timezone), settings.timezone)
+    const now = Date.now()
+    const shift = shifts.find((s) => new Date(s.start_ts).getTime() <= now && now <= new Date(s.end_ts).getTime())
+    const b = await db.query(
+      `INSERT INTO break_sessions (organization_id, operator_id, shift_id, plan_date, break_type, origin,
+          confirmation_status, start_ts, created_by, notes)
+       VALUES ($1, $2, $3, $4::date, $5, $6, 'confirmed', NOW(), $7, $8) RETURNING *`,
+      [org(req), op.id, shift?.shift_id ?? null, dateIn(settings.timezone), type, type === "scheduled" ? "scheduled" : "manual", actorOf(req), req.body?.notes ? String(req.body.notes).slice(0, 500) : null],
+    )
+    const state = await transition(db, op.id, "ON_BREAK", "manual", `${type} break started${who}`, actorOf(req))
+    await db.query(
+      `UPDATE alerts SET status = 'Resolved', resolved_at = NOW(), resolved_by = 'break started', updated_at = NOW()
+        WHERE dedupe_key = $1 AND resolved_at IS NULL`,
+      [`inactivity:${op.id}`],
+    )
+    return { break: b.rows[0], state }
+  }
+
+  async function endBreak(db, req, op, who) {
+    const b = await db.query(
+      `UPDATE break_sessions SET end_ts = NOW(), updated_at = NOW()
+        WHERE operator_id = $1 AND confirmation_status = 'confirmed' AND end_ts IS NULL RETURNING *`,
+      [op.id],
+    )
+    if (!b.rows[0]) throw new HttpError(409, "No break is running")
+    const state = await transition(db, op.id, "UNKNOWN", "manual", `break ended${who}; waiting for AI evidence`, actorOf(req))
+    return { break: b.rows[0], state }
+  }
+
+  const validBreakType = (req, res) => {
+    if (["scheduled", "unscheduled"].includes(breakTypeOf(req))) return true
+    res.status(400).json({ error: "break_type must be scheduled or unscheduled" })
+    return false
+  }
+
   router.post("/operators/:id/breaks/start", async (req, res) => {
-    const type = req.body?.break_type ?? "unscheduled"
-    if (!["scheduled", "unscheduled"].includes(type)) return res.status(400).json({ error: "break_type must be scheduled or unscheduled" })
+    if (!validBreakType(req, res)) return
     try {
       const out = await inTx(pool, async (db) => {
         const op = await loadOperator(db, req, res, { lock: true })
-        if (!op) return null
-        if (!op.active) throw new HttpError(409, "Operator is archived")
-        const open = await db.query(
-          "SELECT id FROM break_sessions WHERE operator_id = $1 AND confirmation_status = 'confirmed' AND end_ts IS NULL",
-          [op.id],
-        )
-        if (open.rows[0]) throw new HttpError(409, "A break is already running")
-        const settings = await loadSettings(db, org(req))
-        const shifts = await plannedShifts(db, org(req), op.display_name, dateIn(settings.timezone), settings.timezone)
-        const now = Date.now()
-        const shift = shifts.find((s) => new Date(s.start_ts).getTime() <= now && now <= new Date(s.end_ts).getTime())
-        const b = await db.query(
-          `INSERT INTO break_sessions (organization_id, operator_id, shift_id, plan_date, break_type, origin,
-              confirmation_status, start_ts, created_by, notes)
-           VALUES ($1, $2, $3, $4::date, $5, $6, 'confirmed', NOW(), $7, $8) RETURNING *`,
-          [org(req), op.id, shift?.shift_id ?? null, dateIn(settings.timezone), type, type === "scheduled" ? "scheduled" : "manual", actorOf(req), req.body?.notes ? String(req.body.notes).slice(0, 500) : null],
-        )
-        const state = await transition(db, op.id, "ON_BREAK", "manual", `${type} break started`, actorOf(req))
-        await db.query(
-          `UPDATE alerts SET status = 'Resolved', resolved_at = NOW(), resolved_by = 'break started', updated_at = NOW()
-            WHERE dedupe_key = $1 AND resolved_at IS NULL`,
-          [`inactivity:${op.id}`],
-        )
-        return { break: b.rows[0], state }
+        return op ? startBreak(db, req, op, breakTypeOf(req), "") : null
       })
       if (out) res.status(201).json(out)
     } catch (e) {
@@ -441,17 +478,63 @@ export function createOperatorsRouter({ pool, logDbError }) {
     try {
       const out = await inTx(pool, async (db) => {
         const op = await loadOperator(db, req, res, { lock: true })
-        if (!op) return null
-        const b = await db.query(
-          `UPDATE break_sessions SET end_ts = NOW(), updated_at = NOW()
-            WHERE operator_id = $1 AND confirmation_status = 'confirmed' AND end_ts IS NULL RETURNING *`,
-          [op.id],
-        )
-        if (!b.rows[0]) throw new HttpError(409, "No break is running")
-        const state = await transition(db, op.id, "UNKNOWN", "manual", "break ended; waiting for AI evidence", actorOf(req))
-        return { break: b.rows[0], state }
+        return op ? endBreak(db, req, op, "") : null
       })
       if (out) res.json(out)
+    } catch (e) {
+      fail(res, "Failed to end break", e)
+    }
+  })
+
+  // ---- the signed-in operator's own record (self-service breaks) -------------------
+  // Only the operator linked to the caller's account (set by the administrator);
+  // nobody can reach another operator's record through these routes.
+  async function myOperator(db, req, { lock = false } = {}) {
+    const r = await db.query(
+      `SELECT * FROM operators WHERE user_id = $1 AND organization_id = $2 AND archived_at IS NULL${lock ? " FOR UPDATE" : ""}`,
+      [req.user.id, org(req)],
+    )
+    return r.rows[0] ?? null
+  }
+
+  router.get("/me/operator", async (req, res) => {
+    try {
+      const op = await myOperator(pool, req)
+      if (!op) return res.json({ operator: null })
+      const settings = await loadSettings(pool, org(req))
+      const live = liveStatus(await openInterval(pool, op.id), new Date(), Number(settings.max_prediction_age_s))
+      const br = await pool.query(
+        "SELECT * FROM break_sessions WHERE operator_id = $1 AND confirmation_status = 'confirmed' AND end_ts IS NULL",
+        [op.id],
+      )
+      res.json({ operator: { id: op.id, display_name: op.display_name }, status: live.status, since: live.since, break: br.rows[0] ?? null })
+    } catch (e) {
+      fail(res, "Failed to fetch your operator record", e)
+    }
+  })
+
+  router.post("/me/breaks/start", async (req, res) => {
+    if (!validBreakType(req, res)) return
+    try {
+      const out = await inTx(pool, async (db) => {
+        const op = await myOperator(db, req, { lock: true })
+        if (!op) throw new HttpError(404, "Your account is not linked to an operator")
+        return startBreak(db, req, op, breakTypeOf(req), " by the operator")
+      })
+      res.status(201).json(out)
+    } catch (e) {
+      fail(res, "Failed to start break", e)
+    }
+  })
+
+  router.post("/me/breaks/end", async (req, res) => {
+    try {
+      const out = await inTx(pool, async (db) => {
+        const op = await myOperator(db, req, { lock: true })
+        if (!op) throw new HttpError(404, "Your account is not linked to an operator")
+        return endBreak(db, req, op, " by the operator")
+      })
+      res.json(out)
     } catch (e) {
       fail(res, "Failed to end break", e)
     }

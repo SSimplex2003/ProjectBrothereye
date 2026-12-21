@@ -21,6 +21,7 @@ from brothereye.monitoring import OperatorRegistry, Settings
 from brothereye.resources import ResourceMonitor
 from brothereye.detection import ActionFrameClassifier, ToolClassifier
 from brothereye.tracking import WorkflowLearner, load_workflow, save_workflow
+from brothereye.wholebody import WholeBodyRefiner
 
 log = logging.getLogger(__name__)
 
@@ -36,6 +37,10 @@ class StreamingServer:
 
         self.seg_model = YOLO(cfg.SEG_MODEL)
         self.seg_model.to(cfg.DEVICE)
+
+        # Hands and better body points for the people at the station (shared by all
+        # cameras; one ONNX Runtime session is safe to call from several threads).
+        self.wholebody = WholeBodyRefiner.load() if cfg.WHOLEBODY_ENABLED else None
 
         self.action_classifier: Optional[ActionFrameClassifier] = None
         if cfg.ACTION_ENABLED and Path(cfg.ACTION_MODEL).exists():
@@ -135,6 +140,7 @@ class StreamingServer:
                 zone            = zone,
                 pose_model        = pose_model,
                 seg_model         = self.seg_model,
+                wholebody         = self.wholebody,
                 action_classifier = self.action_classifier,
                 tool_classifier   = self.tool_classifier,
                 workflow_steps    = workflow_steps,

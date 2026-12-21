@@ -132,12 +132,14 @@ export function requireRole(minRole) {
 // only the administrator may change:
 //   - their own dashboard layout;
 //   - alerts: change an alert's status, flag a new one, re-check alerts;
-//   - the schedule: upload a planning CSV (it never creates stations for a viewer).
+//   - the schedule: upload a planning CSV (it never creates stations for a viewer);
+//   - their own break, when the administrator linked their account to an operator.
 const VIEWER_WRITES = [
   [/^(POST|PUT|DELETE)$/, /^\/dashboard\/widgets(\/|$)/],
   [/^PUT$/, /^\/alerts\/[1-9][0-9]{0,9}\/status$/],
   [/^POST$/, /^\/alerts(\/recompute)?$/],
   [/^POST$/, /^\/planning\/import-csv$/],
+  [/^POST$/, /^\/me\/breaks\/(start|end)$/],
 ]
 
 /** Viewers read their organization's data and may only make the changes listed above. */

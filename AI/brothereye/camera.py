@@ -31,6 +31,7 @@ from brothereye.tracking import (
     ActionDurationTracker, OscillationCycleCounter,
     WorkflowTracker, load_workflow, save_workflow,
 )
+from brothereye.wholebody import draw_hands
 
 TRACK_DB_EVERY_S = 5.0
 CAMERA_DB_EVERY_S = 2.0
@@ -89,6 +90,7 @@ class CameraWorker:
                  label: str = "",
                  zone: Optional[tuple] = None,
                  pose_model=None, seg_model=None,
+                 wholebody=None,
                  action_classifier: Optional[ActionFrameClassifier] = None,
                  tool_classifier: Optional[ToolClassifier] = None,
                  workflow_steps: Optional[list] = None,
@@ -108,6 +110,7 @@ class CameraWorker:
         self.zone               = zone
         self.pose_model         = pose_model
         self.seg_model          = seg_model
+        self.wholebody          = wholebody      # WholeBodyRefiner or None (YOLO keypoints only)
         self.action_classifier  = action_classifier
         self.tool_classifier    = tool_classifier
         self.pg                 = pg
@@ -374,6 +377,8 @@ class CameraWorker:
             frame, persist=True, verbose=False,
             conf=cfg.POSE_CONF, iou=cfg.POSE_IOU, device=cfg.DEVICE)
         people = extract_people(pose_results[0])
+        if self.wholebody is not None:
+            self.wholebody.refine(frame, people, (zx, zy, zw, zh))
         # Classifier crops must come from the clean frame: the frame below gets
         # privacy-blurred and annotated, which the models were never trained on.
         raw = frame.copy()
@@ -574,6 +579,7 @@ class CameraWorker:
                           (int(x1), int(y1)), (int(x2), int(y2)),
                           colour, 2)
             draw_skeleton(frame, kpts)
+            draw_hands(frame, person.get("hands"))
             label_txt = f"{op_name}  {action}  {conf:.2f}"
             if active:
                 label_txt += f"  {active['elapsed_s']:.1f}s"

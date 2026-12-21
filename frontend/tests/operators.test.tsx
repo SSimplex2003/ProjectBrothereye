@@ -175,3 +175,27 @@ test("monitoring settings: admin saves, invalid value refused, viewer read-only"
   await waitFor(() => expect(screen.getAllByText(/Only the administrator/).length).toBeGreaterThan(0), { timeout: 10000 })
   expect(screen.queryByRole("button", { name: "Save settings" })).not.toBeInTheDocument()
 })
+
+test("self-service break: admin links an account, that viewer starts and ends their own break", async () => {
+  await signIn("admin")
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  await api("POST", "/api/operators", { display_name: "Kit" })
+  const page = await renderPage(<OperatorDetailPage params={Promise.resolve({ name: "Kit" })} />, { path: "/operator/Kit", params: { name: "Kit" } })
+  const account = (await screen.findByLabelText(/Sign-in account/, {}, { timeout: 10000 })) as HTMLSelectElement
+  const viewerOption = [...account.options].find((o) => /viewer/i.test(o.textContent || ""))!
+  await user.selectOptions(account, viewerOption.value)
+  await screen.findByText("Account linked", {}, { timeout: 10000 })
+  page.unmount()
+
+  await signIn("viewer")
+  const list = await renderPage(<OperatorsPage />, { path: "/operators" })
+  await user.click(await screen.findByRole("button", { name: /Start my break/ }, { timeout: 10000 }))
+  await screen.findByText("Break started", {}, { timeout: 10000 })
+  await user.click(await screen.findByRole("button", { name: /End my break/ }, { timeout: 10000 }))
+  await screen.findByText("Break ended", {}, { timeout: 10000 })
+  list.unmount()
+
+  await signIn("admin")
+  const kit = (await api("GET", "/api/operators")).data.find((o: { display_name: string }) => o.display_name === "Kit")
+  await api("PATCH", `/api/operators/${kit.id}`, { user_id: null })
+})

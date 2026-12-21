@@ -277,6 +277,62 @@ describe("breaks, check-out, corrections", () => {
   })
 })
 
+describe("self-service breaks: an operator's own account, nobody else's", () => {
+  test("link an account, start and end your own break, unlink", async () => {
+    const sel = (await admin.req("POST", "/api/operators", { display_name: "Sel" })).data.id
+    const other = (await admin.req("POST", "/api/operators", { display_name: "Oth" })).data.id
+    const viewerId = (await q("SELECT id FROM users WHERE email = 'ops-viewer@example.com'")).rows[0].id
+
+    let r = await viewer.req("GET", "/api/me/operator")
+    assert.deepEqual(r.data, { operator: null })
+    r = await viewer.req("POST", "/api/me/breaks/start", {})
+    assert.equal(r.status, 404, "not linked yet")
+
+    for (const user_id of ["x", 999999]) {
+      r = await admin.req("PATCH", `/api/operators/${sel}`, { user_id })
+      assert.equal(r.status, 400, String(user_id))
+    }
+    r = await viewer.req("PATCH", `/api/operators/${sel}`, { user_id: viewerId })
+    assert.equal(r.status, 403, "only the administrator links accounts")
+    r = await admin.req("PATCH", `/api/operators/${sel}`, { user_id: viewerId })
+    assert.equal(r.status, 200)
+    assert.equal(r.data.user_id, viewerId)
+    r = await admin.req("PATCH", `/api/operators/${other}`, { user_id: viewerId })
+    assert.equal(r.status, 409, "one account, one operator")
+
+    r = await viewer.req("GET", "/api/me/operator")
+    assert.equal(r.data.operator.display_name, "Sel")
+    assert.equal(r.data.break, null)
+    r = await viewer.req("POST", "/api/me/breaks/start", { break_type: "lunch" })
+    assert.equal(r.status, 400)
+    r = await viewer.req("POST", "/api/me/breaks/start", { break_type: "scheduled" })
+    assert.equal(r.status, 201, JSON.stringify(r.data))
+    assert.equal(r.data.state.status, "ON_BREAK")
+    assert.equal(r.data.break.created_by, `user:${viewerId}`)
+    r = await viewer.req("POST", "/api/me/breaks/start", {})
+    assert.equal(r.status, 409, "already on break")
+    r = await viewer.req("GET", "/api/me/operator")
+    assert.equal(r.data.status, "ON_BREAK")
+    assert.ok(r.data.break)
+    r = await viewer.req("POST", `/api/operators/${other}/breaks/start`, {})
+    assert.equal(r.status, 403, "cannot start someone else's break")
+    const audit = await q("SELECT reason FROM operator_state_transitions WHERE operator_id = $1 ORDER BY id DESC LIMIT 1", [sel])
+    assert.match(audit.rows[0].reason, /by the operator/)
+
+    r = await viewer.req("POST", "/api/me/breaks/end", {})
+    assert.equal(r.status, 200)
+    assert.ok(r.data.break.end_ts)
+    r = await viewer.req("POST", "/api/me/breaks/end", {})
+    assert.equal(r.status, 409, "no break running")
+
+    r = await admin.req("PATCH", `/api/operators/${sel}`, { user_id: null })
+    assert.equal(r.status, 200)
+    assert.equal(r.data.user_id, null)
+    r = await viewer.req("GET", "/api/me/operator")
+    assert.deepEqual(r.data, { operator: null })
+  })
+})
+
 describe("alerts and settings", () => {
   test("one open alert per dedupe key; acknowledge and resolve are recorded", async () => {
     const ins = () =>

@@ -723,6 +723,15 @@ export interface Operator {
   station_name: string | null
   last_work_ts: string | null
   open_alerts: number
+  /** Sign-in account linked for self-service breaks */
+  user_id?: number | null
+}
+
+export interface MyOperator {
+  operator: { id: number; display_name: string } | null
+  status?: OperatorStatus
+  since?: string | null
+  break?: BreakSession | null
 }
 
 export interface TimeTotals {
@@ -873,6 +882,18 @@ export async function fetchOperatorActions(id: number, date?: string): Promise<R
 
 export async function operatorCommand(id: number, command: "breaks/start" | "breaks/end" | "check-out" | "check-in", body?: unknown) {
   return jsonOrThrow(await apiFetch(`${API_BASE}/api/operators/${id}/${command}`, send("POST", body)), "Action failed")
+}
+
+export async function fetchMyOperator(): Promise<MyOperator> {
+  return jsonOrThrow(await apiFetch(`${API_BASE}/api/me/operator`), "Failed to fetch your operator record")
+}
+
+export async function myBreak(command: "start" | "end", body?: unknown) {
+  return jsonOrThrow(await apiFetch(`${API_BASE}/api/me/breaks/${command}`, send("POST", body ?? {})), "Action failed")
+}
+
+export async function linkOperatorAccount(id: number, user_id: number | null): Promise<Operator> {
+  return jsonOrThrow(await apiFetch(`${API_BASE}/api/operators/${id}`, send("PATCH", { user_id })), "Failed to link account")
 }
 
 export async function reviewBreak(id: number, action: "confirm" | "reject"): Promise<BreakSession> {
