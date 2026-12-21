@@ -138,8 +138,9 @@ class StreamingServer:
 
     @staticmethod
     def _source_type(src) -> str:
-        if isinstance(src, int):           return "usb"
+        # status() reports the source as a string, so a device index arrives as "0".."9".
         s = str(src)
+        if isinstance(src, int) or s.isdigit(): return "usb"
         if s.startswith("rtsp://"):        return "rtsp"
         if s.startswith(("http://","https://")): return "http"
         return "device"
