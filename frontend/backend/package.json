@@ -8,8 +8,8 @@
     "test:auth": "node tests/auth.e2e.mjs",
     "test:attacks": "node tests/attacks.e2e.mjs",
     "test:static": "node tests/static-scan.mjs",
-    "test": "node --test --test-concurrency=1 tests/unit/ tests/api/",
-    "test:coverage": "c8 node --test --test-concurrency=1 tests/unit/ tests/api/"
+    "test": "node --test --test-concurrency=1 \"tests/unit/*.test.mjs\" \"tests/api/*.test.mjs\"",
+    "test:coverage": "c8 node --test --test-concurrency=1 \"tests/unit/*.test.mjs\" \"tests/api/*.test.mjs\""
   },
   "dependencies": {
     "argon2": "^0.44.0",
