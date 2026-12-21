@@ -4,6 +4,7 @@
 #   build        - the dashboard still builds for production
 #   api-unit     - API unit + route tests (in-memory PostgreSQL), coverage >= 90% lines
 #   ai-unit      - AI server unit tests (models faked), coverage >= 90%
+#   dashboard-unit - dashboard pages and components against the real API, coverage >= 90% lines
 # Branch protection on master can require these checks before merging.
 name: Security tests
 
@@ -167,4 +168,29 @@ jobs:
       - run: npm ci --no-audit --no-fund
         working-directory: frontend
       - run: npx next build
+        working-directory: frontend
+
+  dashboard-unit:
+    name: Dashboard unit tests (coverage >= 90%)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            frontend/backend/package-lock.json
+      # The pages run against the real API on an in-memory PostgreSQL, so the
+      # API's own dependencies are needed too.
+      - run: npm ci --no-audit --no-fund
+        working-directory: frontend/backend
+      - run: npm ci --no-audit --no-fund
+        working-directory: frontend
+      # Fails when coverage drops under the thresholds in frontend/vitest.config.mts.
+      - run: npm run test:coverage
         working-directory: frontend

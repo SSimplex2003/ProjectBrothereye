@@ -71,8 +71,11 @@ export function downloadCSV<T extends Record<string, unknown>>(data: T[], filena
       headers
         .map((header) => {
           const value = row[header]
-          const str = String(value ?? "")
-          return str.includes(",") || str.includes('"') ? `"${str.replace(/"/g, '""')}"` : str
+          let str = String(value ?? "")
+          // A cell starting with = + - @ (or tab / CR) runs as a formula when the
+          // export is opened in a spreadsheet: prefix it so it stays plain text.
+          if (/^[=+\-@\t\r]/.test(str)) str = `'${str}`
+          return /[",\r\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str
         })
         .join(","),
     ),
