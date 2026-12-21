@@ -102,3 +102,25 @@ def test_extractor_features_mask_velocity_and_tool():
 def test_pose_frame_dataclass():
     p = PoseFrame(1.0, np.zeros((17, 2)), np.ones(17))
     assert p.ts == 1.0
+
+
+def test_wholebody_backend_masks_low_scores_and_orders_people_by_size():
+    from brothereye.pose_features import COCO_WHOLEBODY, WholeBodyBackend, hand_visible
+
+    small = np.zeros((133, 2)) + np.linspace(0, 10, 133)[:, None]
+    big = np.zeros((133, 2)) + np.linspace(0, 100, 133)[:, None]
+    s_small = np.full(133, 0.9)
+    s_big = np.full(133, 0.9)
+    s_big[112:133] = 0.1                       # right hand not found
+    s_big[95:100] = 0.1                        # 5 of 21 left-hand points missing
+    nobody = np.full(133, 0.05)
+    model = lambda frame: (np.stack([small, big, small]), np.stack([s_small, s_big, nobody]))
+    people = WholeBodyBackend(model).people(np.zeros((4, 4, 3)), 1.5)
+    assert [i for i, _ in people] == [0, 1]   # the person with no confident point is dropped
+    first = people[0][1]
+    assert first.ts == 1.5 and np.nanmax(first.xy) > 50          # the large person comes first
+    assert np.isnan(first.xy[120]).all() and first.conf[120] == 0.0
+    assert hand_visible(first, COCO_WHOLEBODY, "left") and not hand_visible(first, COCO_WHOLEBODY, "right")
+    assert hand_visible(people[1][1], COCO_WHOLEBODY, "right")
+    assert not hand_visible(first, COCO17, "left")             # COCO-17 has no hand points
+    assert WholeBodyBackend(lambda f: (np.zeros((0, 133, 2)), np.zeros((0, 133)))).people(None, 0) == []

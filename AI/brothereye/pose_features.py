@@ -84,6 +84,43 @@ def from_kpts(ts: float, kpts: Sequence | None, layout: KeypointLayout = COCO17,
     return PoseFrame(ts, xy, c)
 
 
+class WholeBodyBackend:
+    """133-keypoint whole-body pose (body, feet, face, 2 x 21 hand points).
+
+    ``model`` is any callable frame -> (keypoints (N, 133, 2), scores (N, 133)),
+    e.g. ``rtmlib.Wholebody`` (RTMW, ONNX Runtime). Points scoring below
+    ``min_conf`` are treated as missing. There is no tracker: people are returned
+    largest first, numbered by that order, so id 0 is the most prominent person.
+    """
+
+    layout = COCO_WHOLEBODY
+
+    def __init__(self, model, min_conf: float = 0.3):
+        self.model, self.min_conf = model, min_conf
+
+    def people(self, frame: np.ndarray, ts: float) -> list[tuple[int, PoseFrame]]:
+        kpts, scores = self.model(frame)
+        kpts, scores = np.asarray(kpts, float), np.asarray(scores, float)
+        if kpts.size == 0:
+            return []
+        out = []
+        for xy, sc in zip(kpts.reshape(-1, 133, 2), scores.reshape(-1, 133)):
+            seen = sc >= self.min_conf
+            if not seen.any():
+                continue
+            pts = xy[seen]
+            area = float(np.ptp(pts[:, 0]) * np.ptp(pts[:, 1]))
+            out.append((area, PoseFrame(ts, np.where(seen[:, None], xy, np.nan), np.where(seen, sc, 0.0))))
+        out.sort(key=lambda t: -t[0])
+        return [(i, pose) for i, (_, pose) in enumerate(out)]
+
+
+def hand_visible(pose: PoseFrame, layout: KeypointLayout, side: str, min_points: int = 11) -> bool:
+    """True when at least ``min_points`` of the hand's points were found (half of 21 by default)."""
+    idx = layout.left_hand if side == "left" else layout.right_hand
+    return bool(idx) and int(np.sum(~np.isnan(pose.xy[list(idx), 0]))) >= min_points
+
+
 class OneEuroFilter:
     """Vectorised One-Euro filter (Casiez et al. 2012) with missing-value resets.
 
