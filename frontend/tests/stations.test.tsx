@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event"
 import { choose, renderPage, seed, settle, signIn } from "./helpers"
 import StationsPage from "@/app/stations/page"
 import StationDetailPage from "@/app/stations/[id]/page"
-import { fetchStations } from "@/lib/api"
+import { createCycleStep, createCycleTemplate, fetchStations, updateStation } from "@/lib/api"
 
 const cardOf = (name: string) => screen.getByText(name).closest(".bg-card") as HTMLElement
 
@@ -87,4 +87,45 @@ test("station detail: admin and viewer", async () => {
   const { unmount } = await renderPage(<StationDetailPage params={Promise.resolve({ id: "999999" })} />, { path: "/stations/999999", params: { id: "999999" } })
   await screen.findByText(/not found|Failed|doesn't exist|No station/i, {}, { timeout: 10000 })
   unmount()
+})
+
+
+test("station detail: admin edits the cycle steps of the assigned template", async () => {
+  await signIn("admin")
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  const id = seed.stationIds[0]
+  const tpl = await createCycleTemplate({ station_type: "Assembly", template_name: "Steps UI", tolerance_percent: 10 } as any)
+  await createCycleStep(tpl.id, { step_name: "Pick part", expected_seconds: 12, step_order: 1 })
+  await updateStation(id, { cycle_template_id: tpl.id })
+  const { unmount } = await renderPage(<StationDetailPage params={Promise.resolve({ id: String(id) })} />, { path: `/stations/${id}`, params: { id: String(id) } })
+  await screen.findByText("Pick part", {}, { timeout: 10000 })
+
+  // Add a step.
+  await user.click(screen.getByRole("button", { name: /Add Step/ }))
+  await user.type(screen.getByPlaceholderText("Step name"), "Tighten")
+  await user.type(screen.getByPlaceholderText("Seconds"), "30")
+  const addRow = screen.getByPlaceholderText("Step name").closest("tr") as HTMLElement
+  await user.click(within(addRow).getAllByRole("button")[0])
+  await screen.findByText("Tighten", {}, { timeout: 10000 })
+
+  // Edit the first step's name (saved on blur), then leave edit mode.
+  const pickRow = screen.getByText("Pick part").closest("tr") as HTMLElement
+  await user.click(within(pickRow).getAllByRole("button")[0])
+  const nameInput = within(pickRow).getAllByRole("textbox")[0]
+  await user.clear(nameInput)
+  await user.type(nameInput, "Pick housing")
+  await user.tab()
+  await screen.findByText("Pick housing", {}, { timeout: 10000 })
+
+  // Delete the added step; cancel an empty add.
+  const tightenRow = screen.getByText("Tighten").closest("tr") as HTMLElement
+  await user.click(within(tightenRow).getAllByRole("button")[1])
+  await waitFor(() => expect(screen.queryByText("Tighten")).not.toBeInTheDocument(), { timeout: 10000 })
+  await user.click(screen.getByRole("button", { name: /Add Step/ }))
+  const emptyRow = screen.getByPlaceholderText("Step name").closest("tr") as HTMLElement
+  await user.click(within(emptyRow).getAllByRole("button")[0])          // nothing typed: ignored
+  await user.click(within(emptyRow).getAllByRole("button")[1])          // cancel
+  await settle(200)
+  unmount()
+  await updateStation(id, { cycle_template_id: null })
 })

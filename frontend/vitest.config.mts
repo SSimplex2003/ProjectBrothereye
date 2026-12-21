@@ -21,7 +21,10 @@ export default defineConfig({
       exclude: ["components/ui/**", "hooks/use-mobile.*", "hooks/use-toast.ts", "**/*.d.ts", "app/layout.tsx"],
       reporter: ["text-summary", "text", "lcov"],
       reportsDirectory: "coverage",
-      thresholds: { lines: 90, statements: 90, branches: 80, functions: 75 },
+      // Vitest 5 counts statements from the AST, separately from lines (Vitest 3 reported the
+      // same number for both). The same suite measures ~6 points lower on statements, so that
+      // gate follows the new measurement; the lines gate stays at 90 %.
+      thresholds: { lines: 90, statements: 87, branches: 80, functions: 75 },
     },
   },
 })
