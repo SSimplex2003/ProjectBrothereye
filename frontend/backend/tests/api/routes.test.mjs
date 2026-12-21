@@ -232,13 +232,6 @@ describe("workers, activity and summary", () => {
     await t("WORKING", "NOW() - INTERVAL '50 minutes'")
     await t("IDLE", "NOW() - INTERVAL '40 minutes'")
     await q("SELECT * FROM be_operator_transition($1, 'ON_BREAK', NOW() - INTERVAL '30 minutes', 'manual', 'b', NULL, NULL, NULL, NULL, 'u')", [r.data.id])
-    // Legacy rows still read by POST /api/alerts/recompute (not written by the AI any more).
-    await q(
-      `INSERT INTO activity_logs (worker_name, activity_type, start_time, end_time, duration_minutes, organization_id) VALUES
-        ('Ana', 'cycle', NOW() - INTERVAL '50 minutes', NOW() - INTERVAL '49 minutes', 1, $1),
-        ('Ana', 'break', NOW() - INTERVAL '30 minutes', NULL, NULL, $1)`,
-      [org],
-    )
   })
   test("workers and current workers", async () => {
     let r = await admin.req("GET", "/api/workers")
@@ -272,19 +265,36 @@ describe("workers, activity and summary", () => {
 })
 
 describe("alerts", () => {
-  test("recompute builds every alert kind once", async () => {
+  test("recompute builds every planning alert kind once, from intervals and cycle logs", async () => {
     const st = (await admin.req("GET", "/api/stations")).data.find((s) => s.name === "S1")
-    // A second all-day shift without an operator -> MissingOperator.
-    await admin.req("POST", "/api/shifts", { shift_name: "Shadow", start_time: "00:00:00", end_time: "23:59:59" })
-    // A shift that already ended, with Bo working after it -> OvertimeAlert.
-    const early = await admin.req("POST", "/api/shifts", { shift_name: "Early", start_time: "00:00:00", end_time: "00:00:01" })
-    await admin.req("POST", "/api/planning", { plan_date: today, shift_id: early.data.id, station_id: st.id, worker_name: "Bo" })
+    const shift = async (name, start, end) => (await admin.req("POST", "/api/shifts", { shift_name: name, start_time: start, end_time: end })).data
+    const plan = (sh, worker_name) => admin.req("POST", "/api/planning", { plan_date: today, shift_id: sh.id, station_id: st.id, worker_name })
+    const register = async (name) => (await admin.req("POST", "/api/operators", { display_name: name })).data.id
+    const fresh = (id) => q("UPDATE operator_state_intervals SET last_evidence_ts = NOW() WHERE operator_id = $1 AND end_ts IS NULL", [id])
+    // An all-day shift without an operator -> MissingOperator.
+    await shift("Shadow", "00:00:00", "23:59:59")
+    // Planned but never registered -> OperatorNotRegistered.
+    await plan(await shift("AllDay1", "00:00:00", "23:59:59"), "Bo")
+    // Registered and known to be away (fresh evidence) -> OperatorNotPresent.
+    const cy = await register("Cy")
+    await plan(await shift("AllDay2", "00:00:00", "23:59:59"), "Cy")
+    await q("SELECT * FROM be_operator_transition($1, 'AWAY', NOW() - INTERVAL '2 minutes', 'ai', 'gone', 0.9, NULL, NULL, NULL, 'ai')", [cy])
+    await fresh(cy)
+    // Registered, camera offline -> unobservable: no OperatorNotPresent for Eve.
+    const eve = await register("Eve")
+    await plan(await shift("AllDay3", "00:00:00", "23:59:59"), "Eve")
+    await q("SELECT * FROM be_operator_transition($1, 'CAMERA_OFFLINE', NOW() - INTERVAL '2 minutes', 'ai', 'cam', NULL, NULL, NULL, NULL, 'ai')", [eve])
+    await fresh(eve)
+    // A shift that ended at 00:00:01 with Dee WORKING since -> OvertimeAlert.
+    const dee = await register("Dee")
+    await plan(await shift("Early", "00:00:00", "00:00:01"), "Dee")
+    await q("SELECT * FROM be_operator_transition($1, 'WORKING', NOW() - INTERVAL '3 minutes', 'ai', 'w', 0.9, 'screwing', NULL, NULL, 'ai')", [dee])
+    await fresh(dee)
+    // Ana (planned at S1, expected 40 s +-20 %): avg 53.75 s -> CycleTooSlow; 5 s x3 -> FastCycleRecord.
     await q(
-      `INSERT INTO activity_logs (worker_name, activity_type, start_time, end_time, organization_id) VALUES
-        ('Bo', 'cycle', date_trunc('day', NOW()) + INTERVAL '1 second', date_trunc('day', NOW()) + INTERVAL '1 second' + INTERVAL '5 seconds', $1),
-        ('Bo', 'cycle', date_trunc('day', NOW()) + INTERVAL '10 second', date_trunc('day', NOW()) + INTERVAL '15 seconds', $1),
-        ('Bo', 'cycle', date_trunc('day', NOW()) + INTERVAL '20 second', date_trunc('day', NOW()) + INTERVAL '25 seconds', $1),
-        ('Ana', 'cycle', date_trunc('day', NOW()) + INTERVAL '2 second', date_trunc('day', NOW()) + INTERVAL '200 seconds', $1)`,
+      `INSERT INTO cycle_logs (camera_id, worker_name, action_type, cycle_count, duration_s, ts, organization_id) VALUES
+        ('c', 'Ana', 'screwing', 1, 5, NOW(), $1), ('c', 'Ana', 'screwing', 2, 5, NOW(), $1),
+        ('c', 'Ana', 'screwing', 3, 5, NOW(), $1), ('c', 'Ana', 'screwing', 4, 200, NOW(), $1)`,
       [org],
     )
     let r = await admin.req("POST", "/api/alerts/recompute?date=bad")
@@ -296,10 +306,15 @@ describe("alerts", () => {
     assert.equal(again.data.alerts_created, 0, "no duplicates on a second run")
     r = await admin.req("POST", "/api/alerts/recompute")
     assert.equal(r.status, 200, "defaults to today")
-    const kinds = new Set((await admin.req("GET", `/api/alerts?date=${today}`)).data.map((a) => a.alert_type))
-    for (const k of ["MissingOperator", "OperatorNotPresent", "OperatorIdle", "OvertimeAlert", "CycleTooSlow", "FastCycleRecord", "DataStale"]) {
+    const alerts = (await admin.req("GET", `/api/alerts?date=${today}`)).data
+    const kinds = new Set(alerts.map((a) => a.alert_type))
+    for (const k of ["MissingOperator", "OperatorNotRegistered", "OperatorNotPresent", "OvertimeAlert", "CycleTooSlow", "FastCycleRecord"]) {
       assert.ok(kinds.has(k), `${k} in ${[...kinds]}`)
     }
+    const notPresent = alerts.filter((a) => a.alert_type === "OperatorNotPresent").map((a) => a.worker_name)
+    assert.deepEqual(notPresent, ["Cy"], "camera offline and manual break are not absence")
+    for (const k of ["OperatorIdle", "DataStale"]) assert.ok(!kinds.has(k), `${k} is left to the AI and the watchdog`)
+    assert.ok(alerts.find((a) => a.alert_type === "OvertimeAlert").message.includes("Dee"))
   })
   test("list, filter, create, status", async () => {
     let r = await admin.req("GET", "/api/alerts")
