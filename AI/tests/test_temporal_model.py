@@ -38,3 +38,44 @@ def test_confusion_and_split():
     assert conf == {"a": {"a": 1, "b": 1}, "b": {"a": 0, "b": 1}}
     tr, te = tm.split_windows(np.array(["v1", "v2", "v1"]), {"v1": "test", "v2": "train"})
     assert te.tolist() == [True, False, True] and tr.tolist() == [False, True, False]
+
+
+def test_follow_main_person_field_and_hands_features():
+    frames = [[(2, "k1", {"left": None})], [(2, "k2")], []]
+    assert tm.follow_main_person(frames, field=2) == [{"left": None}, None, None]
+    hand = [(200.0 + i, 160.0 + i) for i in range(21)]
+    kpts = [_kp() for _ in range(5)]
+    feats, masks = tm.video_features(kpts, 10.0, [{"left": hand, "right": None}] * 5)
+    names = tm.feature_names(True)
+    assert feats.shape[1] == len(names) == len(tm.feature_names(False)) + 8
+    col = {n: i for i, n in enumerate(names)}
+    assert feats[0, col["hand_l_seen"]] == 1.0 and feats[0, col["hand_r_seen"]] == 0.0
+    assert feats[0, col["hand_l_spread"]] > 0 and np.isnan(feats[0, col["hand_r_dx"]])
+    assert masks[0, col["hand_r_seen"]] == 1.0 and masks[0, col["hand_r_dx"]] == 0.0
+
+
+def test_mirror_permutation_swaps_sides_and_flips_x():
+    names = tm.feature_names(True)
+    perm, flip = tm.mirror_permutation(names)
+    col = {n: i for i, n in enumerate(names)}
+    assert perm[col["kp5_x"]] == col["kp6_x"] and perm[col["angle_l_elbow"]] == col["angle_r_elbow"]
+    assert perm[col["hand_l_dx"]] == col["hand_r_dx"] and perm[col["kp0_x"]] == col["kp0_x"]
+    assert flip[col["kp0_x"]] and flip[col["hand_l_dx"]] and not flip[col["kp0_y"]]
+    assert sorted(perm.tolist()) == list(range(len(names)))
+
+
+def test_augment_windows_mirrors_keeps_masks_and_unknowns():
+    names = tm.feature_names(False)
+    F = len(names)
+    rng = np.random.default_rng(0)
+    w = np.zeros((20, 2 * F), np.float32)
+    col = {n: i for i, n in enumerate(names)}
+    w[:, col["kp5_x"]], w[:, F + col["kp5_x"]] = -0.5, 1.0     # left shoulder known, right unknown
+    out = tm.augment_windows(w[None], names, 2, rng)
+    assert out.shape == (2, 20, 2 * F)
+    mirrored = out[0]
+    assert mirrored[:, F + col["kp6_x"]].all() and not mirrored[:, F + col["kp5_x"]].any()
+    assert (mirrored[:, col["kp6_x"]] > 0.3).all()               # x flipped to the other side
+    assert not mirrored[:, col["kp5_x"]].any()                   # unknown stays 0
+    assert (out[1][:, col["kp5_x"]] < -0.3).all()                # second copy not mirrored
+    assert tm.augment_windows(w[None], names, 0, rng).shape[0] == 0

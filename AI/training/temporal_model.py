@@ -62,27 +62,90 @@ def make_windows(feats: np.ndarray, masks: np.ndarray, length: int, stride: int,
     return out
 
 
-def follow_main_person(frames: list[list[tuple[int, list]]]) -> list[list | None]:
-    """Per frame, keypoints of the track id seen most often (None where absent)."""
-    counts = Counter(tid for people in frames for tid, _ in people)
+def follow_main_person(frames: list[list[tuple]], field: int = 1) -> list:
+    """Per frame, item ``field`` of the entry (track id, keypoints[, hands]) of the
+    track id seen most often (None where absent or not recorded)."""
+    counts = Counter(e[0] for people in frames for e in people)
     if not counts:
         return [None] * len(frames)
     main = counts.most_common(1)[0][0]
-    return [next((k for tid, k in people if tid == main), None) for people in frames]
+    pick = lambda e: e[field] if len(e) > field else None
+    return [next((pick(e) for e in people if e[0] == main), None) for people in frames]
 
 
-def video_features(kpts_per_frame: list[list | None], fps: float) -> tuple[np.ndarray, np.ndarray]:
-    ex = SkeletonFeatureExtractor(COCO17)
+def video_features(kpts_per_frame: list[list | None], fps: float,
+                   hands_per_frame: list[dict | None] | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """Features per frame; with ``hands_per_frame`` (whole-body pose) hand features are added."""
+    ex = SkeletonFeatureExtractor(COCO17, hands=hands_per_frame is not None)
     fs, ms = [], []
     for i, k in enumerate(kpts_per_frame):
-        f, m = ex.update(from_kpts(i / fps, k))
+        f, m = ex.update(from_kpts(i / fps, k), hands=hands_per_frame[i] if hands_per_frame else None)
         fs.append(f)
         ms.append(m)
     return np.array(fs), np.array(ms)
 
 
+def feature_names(hands: bool) -> list[str]:
+    return SkeletonFeatureExtractor(COCO17, hands=hands).feature_names
+
+
+# -- augmentation (training windows only) ------------------------------------------
+# Real recordings are too few, so extra training sequences are *derived* from them:
+# mirrored (left-handed version), slower/faster, slightly rescaled, with keypoint
+# jitter. They never enter the test split and are not new data - they only make the
+# model less sensitive to handedness, speed and size.
+_COCO_LR = [(1, 2), (3, 4), (5, 6), (7, 8), (9, 10), (11, 12), (13, 14), (15, 16)]
+
+
+def mirror_permutation(names: list[str]) -> tuple[np.ndarray, np.ndarray]:
+    """(column permutation, x-sign flips) that turn a feature row into its mirror image."""
+    pos = {n: i for i, n in enumerate(names)}
+    perm = np.arange(len(names))
+
+    def swap(a: str, b: str) -> None:
+        if a in pos and b in pos:
+            perm[pos[a]], perm[pos[b]] = pos[b], pos[a]
+
+    for a, b in _COCO_LR:
+        for ax in ("x", "y"):
+            swap(f"kp{a}_{ax}", f"kp{b}_{ax}")
+    for f in ("elbow", "shoulder"):
+        swap(f"angle_l_{f}", f"angle_r_{f}")
+    swap("vel_l_wrist", "vel_r_wrist")
+    for f in ("dx", "dy", "spread", "seen"):
+        swap(f"hand_l_{f}", f"hand_r_{f}")
+    flip = np.array([n.endswith("_x") and n.startswith("kp") or n.endswith("_dx") for n in names])
+    return perm, flip
+
+
+def augment_windows(X: np.ndarray, names: list[str], copies: int, rng: np.random.Generator) -> np.ndarray:
+    """``copies`` derived variants of every (length, 2F) window [features | mask]."""
+    if copies <= 0 or len(X) == 0:
+        return X[:0]
+    F = len(names)
+    perm, flip = mirror_permutation(names)
+    kp = np.array([n.startswith("kp") for n in names])
+    out = []
+    for w in X:
+        for c in range(copies):
+            f, m = w[:, :F].copy(), w[:, F:].copy()
+            if c % 2 == 0:                                   # mirror every other copy
+                f, m = f[:, perm], m[:, perm]
+                f[:, flip] *= -1
+            T = len(f)
+            rate = rng.uniform(0.8, 1.25)                    # speed change, same length
+            idx = np.clip(np.round((np.arange(T) - T / 2) * rate + T / 2), 0, T - 1).astype(int)
+            f, m = f[idx], m[idx]
+            f[:, kp] *= rng.uniform(0.9, 1.1)
+            f[:, kp] += rng.normal(0, 0.02, size=(T, int(kp.sum())))
+            f *= m                                            # unknown stays 0
+            out.append(np.concatenate([f, m], axis=1))
+    return np.array(out, dtype=np.float32)
+
+
 # -- extraction (real video + pose model) ---------------------------------------------
-def _read_people(video: Path, pose_model, fps_target: float) -> tuple[list, float]:  # pragma: no cover - needs GPU/video
+def _read_people(video: Path, pose_model, fps_target: float,
+                 refiner=None) -> tuple[list, float]:  # pragma: no cover - needs GPU/video
     import cv2
 
     from brothereye.detection import extract_people
@@ -99,7 +162,10 @@ def _read_people(video: Path, pose_model, fps_target: float) -> tuple[list, floa
                 s = 960 / frame.shape[1]
                 frame = cv2.resize(frame, (960, int(frame.shape[0] * s)))
             r = pose_model.track(frame, persist=True, verbose=False, conf=0.35)
-            frames.append([(p["id"], p["kpts"]) for p in extract_people(r[0]) if p["kpts"]])
+            people = extract_people(r[0])
+            if refiner is not None:                  # same as live: RTMW on the tracked people
+                refiner.refine(frame, people, (0, 0, frame.shape[1], frame.shape[0]))
+            frames.append([(p["id"], p["kpts"], p.get("hands")) for p in people if p["kpts"]])
         i += 1
     cap.release()
     return frames, src_fps / step
@@ -108,13 +174,20 @@ def _read_people(video: Path, pose_model, fps_target: float) -> tuple[list, floa
 def extract(args) -> None:  # pragma: no cover - needs GPU/video
     from ultralytics import YOLO
     rows = [r for r in read_manifest(Path(args.manifest)) if r["status"] == "present"]
+    refiner = None
+    if args.wholebody:
+        from brothereye.wholebody import WholeBodyRefiner
+        refiner = WholeBodyRefiner.load()
+        if refiner is None:
+            raise SystemExit("--wholebody needs rtmlib and onnxruntime-gpu")
     X, y, vids = [], [], []
     length, stride = round(args.window * args.fps), max(1, round(args.stride * args.fps))
     for r in rows:
         model = YOLO(args.pose_model)                      # fresh tracker per video
         t0 = time.perf_counter()
-        frames, fps = _read_people(Path(args.data) / r["video"], model, args.fps)
-        feats, masks = video_features(follow_main_person(frames), fps)
+        frames, fps = _read_people(Path(args.data) / r["video"], model, args.fps, refiner)
+        hands = follow_main_person(frames, field=2) if refiner is not None else None
+        feats, masks = video_features(follow_main_person(frames), fps, hands)
         wins = make_windows(feats, masks, length, stride)
         print(f"{r['video']:<90} {len(frames):5d} frames -> {len(wins):4d} windows "
               f"({time.perf_counter() - t0:.0f}s)", flush=True)
@@ -122,7 +195,9 @@ def extract(args) -> None:  # pragma: no cover - needs GPU/video
         y += [r["action"]] * len(wins)
         vids += [r["video"]] * len(wins)
     np.savez_compressed(args.cache, X=np.array(X), y=np.array(y), video=np.array(vids),
-                        fps=args.fps, window=args.window)
+                        fps=args.fps, window=args.window,
+                        feature_names=np.array(feature_names(refiner is not None)),
+                        pose="yolov8n-pose+rtmw-m" if refiner is not None else "yolov8n-pose")
     print(f"saved {len(X)} windows -> {args.cache}")
 
 
@@ -156,6 +231,16 @@ def build_model(kind: str, n_in: int, n_classes: int):  # pragma: no cover - nee
     return {"gru": GRU, "tcn": TCN}[kind]()
 
 
+def load_model(path: str | Path):  # pragma: no cover - needs torch
+    """Rebuild a model saved by ``train --save-dir``; returns (model in eval mode, metadata)."""
+    import torch
+    meta = torch.load(path, map_location="cpu", weights_only=False)
+    model = build_model(meta["kind"], meta["n_in"], len(meta["classes"]))
+    model.load_state_dict(meta["state_dict"])
+    model.eval()
+    return model, {k: v for k, v in meta.items() if k != "state_dict"}
+
+
 def confusion(y_true: list[str], y_pred: list[str], classes: list[str]) -> dict:
     conf = {c: {p: 0 for p in classes} for c in classes}
     for t, p in zip(y_true, y_pred):
@@ -174,10 +259,14 @@ def train(args) -> None:  # pragma: no cover - needs torch
     torch.manual_seed(args.seed)
     d = np.load(args.cache)
     X, y, vids = d["X"], d["y"], d["video"]
+    names = [str(n) for n in d["feature_names"]] if "feature_names" in d else feature_names(False)
+    pose = str(d["pose"]) if "pose" in d else "yolov8n-pose"
     rows = [r for r in read_manifest(Path(args.manifest)) if r["status"] == "present"]
     split = split_by_group(rows, args.test_fraction, seed=args.seed)
     tr, te = split_windows(vids, split)
-    classes = sorted(set(y))
+    if args.final:                    # deployable model: every recording, nothing held out
+        tr, te = np.ones(len(vids), bool), np.zeros(len(vids), bool)
+    classes = sorted(str(c) for c in set(y))
     idx = {c: i for i, c in enumerate(classes)}
     yi = np.array([idx[c] for c in y])
     dev = "cuda" if torch.cuda.is_available() else "cpu"
@@ -188,20 +277,28 @@ def train(args) -> None:  # pragma: no cover - needs torch
               "train_windows": {c: int(((yi == idx[c]) & tr).sum()) for c in classes},
               "test_windows": {c: int(((yi == idx[c]) & te).sum()) for c in classes},
               "test_videos": sorted(v for v, s in split.items() if s == "test"),
-              "window_s": float(d["window"]), "fps": float(d["fps"]), "models": {}}
+              "window_s": float(d["window"]), "fps": float(d["fps"]), "pose": pose,
+              "augment_copies": args.augment, "models": {}}
+    rng = np.random.default_rng(args.seed)
+    Xa = augment_windows(X[tr], names, args.augment, rng)
+    X_train = torch.tensor(np.concatenate([X[tr], Xa]), device=dev)
+    y_train = np.concatenate([yi[tr], np.repeat(yi[tr], args.augment)])
+    report["train_windows_with_augmentation"] = len(y_train)
     Xt = torch.tensor(X, device=dev)
     for kind in ("gru", "tcn"):
         model = build_model(kind, X.shape[2], len(classes)).to(dev)
         opt = torch.optim.Adam(model.parameters(), lr=1e-3, weight_decay=1e-4)
         lossf = nn.CrossEntropyLoss(weight=weight)
-        tr_idx = np.where(tr)[0]
+        tr_idx = np.arange(len(y_train))
         for _ in range(args.epochs):
             model.train()
-            np.random.shuffle(tr_idx)
+            rng.shuffle(tr_idx)
             for b in range(0, len(tr_idx), 64):
                 j = tr_idx[b:b + 64]
+                if len(j) < 2:                       # BatchNorm needs 2+ samples
+                    continue
                 opt.zero_grad()
-                loss = lossf(model(Xt[j]), torch.tensor(yi[j], device=dev))
+                loss = lossf(model(X_train[j]), torch.tensor(y_train[j], device=dev))
                 loss.backward()
                 opt.step()
         model.eval()
@@ -219,6 +316,17 @@ def train(args) -> None:  # pragma: no cover - needs torch
         m.update(ms_per_window_batched=round(ms_per, 3), ms_per_window_single=round(ms_single, 3),
                  confusion=confusion([classes[i] for i in yi[te_idx]], [classes[i] for i in pred], classes))
         report["models"][kind] = m
+        if args.save_dir:
+            out = Path(args.save_dir)
+            out.mkdir(parents=True, exist_ok=True)
+            torch.save({"kind": kind, "state_dict": {k: v.cpu() for k, v in model.state_dict().items()},
+                        "classes": classes, "n_in": int(X.shape[2]), "feature_names": names,
+                        "window_s": float(d["window"]), "fps": float(d["fps"]), "pose": pose,
+                        "trained_on": "all recordings (--final); see report for held-out results"
+                        if args.final else f"train split, seed {args.seed}, test_fraction {args.test_fraction}",
+                        "augment_copies": args.augment,
+                        "test_metrics": {k: m[k] for k in ("accuracy", "balanced_accuracy", "macro_f1")}},
+                       out / f"{kind}.pt")
         acc = "n/a" if m["accuracy"] is None else f"{m['accuracy']:.1%}"
         f1 = "n/a" if m["macro_f1"] is None else f"{m['macro_f1']:.1%}"
         print(f"{kind}: accuracy {acc}, macro F1 {f1}, {ms_single:.2f} ms/window")
@@ -240,6 +348,11 @@ def main(argv: list[str] | None = None) -> None:  # pragma: no cover - CLI
     ap.add_argument("--epochs", type=int, default=30)
     ap.add_argument("--test-fraction", type=float, default=0.3)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--wholebody", action="store_true", help="extract: add RTMW hand keypoints (rtmlib)")
+    ap.add_argument("--augment", type=int, default=0, help="train: derived copies per training window")
+    ap.add_argument("--save-dir", default="", help="train: save gru.pt / tcn.pt here")
+    ap.add_argument("--final", action="store_true",
+                    help="train: use every recording (no test split) - evaluate with seeds first")
     args = ap.parse_args(argv)
     (extract if args.cmd == "extract" else train)(args)
 

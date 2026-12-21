@@ -1,0 +1,174 @@
+{
+  "date": "2026-12-21",
+  "windows_total": 572,
+  "classes": [
+    "cutting",
+    "measure",
+    "place_part",
+    "screwing"
+  ],
+  "train_windows": {
+    "cutting": 17,
+    "measure": 97,
+    "place_part": 66,
+    "screwing": 392
+  },
+  "test_windows": {
+    "cutting": 0,
+    "measure": 0,
+    "place_part": 0,
+    "screwing": 0
+  },
+  "test_videos": [
+    "measure/carpenter-measuring-wooden-board-with-tape-measure-2026-01-22-10-45-17-utc.mov",
+    "place_part/employee-assembles-part-for-control-skid-at-table-2025-12-17-22-34-03-utc.mov",
+    "screwing/303_UDExMjIxMTE.mov",
+    "screwing/technician-tightening-screw-close-up-2025-12-17-16-21-37-utc.mp4",
+    "screwing/technician-tightening-screw-close-up-2025-12-17-16-21-39-utc.mp4",
+    "screwing/young-man-assembles-home-furniture-screwing-the-s-2025-12-17-20-22-51-utc.mp4",
+    "screwing/young-worker-in-shirt-and-overalls-assembles-elect-2025-12-17-10-02-14-utc.mov"
+  ],
+  "window_s": 2.0,
+  "fps": 10.0,
+  "pose": "yolov8n-pose+rtmw-m",
+  "augment_copies": 0,
+  "models": {
+    "gru": {
+      "images": 0,
+      "accuracy": null,
+      "balanced_accuracy": null,
+      "macro_f1": null,
+      "per_class": {
+        "cutting": {
+          "support": 0,
+          "precision": null,
+          "recall": null,
+          "f1": null,
+          "fpr": null,
+          "fnr": null
+        },
+        "measure": {
+          "support": 0,
+          "precision": null,
+          "recall": null,
+          "f1": null,
+          "fpr": null,
+          "fnr": null
+        },
+        "place_part": {
+          "support": 0,
+          "precision": null,
+          "recall": null,
+          "f1": null,
+          "fpr": null,
+          "fnr": null
+        },
+        "screwing": {
+          "support": 0,
+          "precision": null,
+          "recall": null,
+          "f1": null,
+          "fpr": null,
+          "fnr": null
+        }
+      },
+      "ms_per_window_batched": 0.005,
+      "ms_per_window_single": 0.388,
+      "confusion": {
+        "cutting": {
+          "cutting": 0,
+          "measure": 0,
+          "place_part": 0,
+          "screwing": 0
+        },
+        "measure": {
+          "cutting": 0,
+          "measure": 0,
+          "place_part": 0,
+          "screwing": 0
+        },
+        "place_part": {
+          "cutting": 0,
+          "measure": 0,
+          "place_part": 0,
+          "screwing": 0
+        },
+        "screwing": {
+          "cutting": 0,
+          "measure": 0,
+          "place_part": 0,
+          "screwing": 0
+        }
+      }
+    },
+    "tcn": {
+      "images": 0,
+      "accuracy": null,
+      "balanced_accuracy": null,
+      "macro_f1": null,
+      "per_class": {
+        "cutting": {
+          "support": 0,
+          "precision": null,
+          "recall": null,
+          "f1": null,
+          "fpr": null,
+          "fnr": null
+        },
+        "measure": {
+          "support": 0,
+          "precision": null,
+          "recall": null,
+          "f1": null,
+          "fpr": null,
+          "fnr": null
+        },
+        "place_part": {
+          "support": 0,
+          "precision": null,
+          "recall": null,
+          "f1": null,
+          "fpr": null,
+          "fnr": null
+        },
+        "screwing": {
+          "support": 0,
+          "precision": null,
+          "recall": null,
+          "f1": null,
+          "fpr": null,
+          "fnr": null
+        }
+      },
+      "ms_per_window_batched": 0.005,
+      "ms_per_window_single": 1.072,
+      "confusion": {
+        "cutting": {
+          "cutting": 0,
+          "measure": 0,
+          "place_part": 0,
+          "screwing": 0
+        },
+        "measure": {
+          "cutting": 0,
+          "measure": 0,
+          "place_part": 0,
+          "screwing": 0
+        },
+        "place_part": {
+          "cutting": 0,
+          "measure": 0,
+          "place_part": 0,
+          "screwing": 0
+        },
+        "screwing": {
+          "cutting": 0,
+          "measure": 0,
+          "place_part": 0,
+          "screwing": 0
+        }
+      }
+    }
+  },
+  "train_windows_with_augmentation": 572
+}

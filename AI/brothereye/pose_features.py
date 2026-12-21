@@ -221,6 +221,9 @@ class SkeletonFeatureExtractor:
     tool_labels: tuple[str, ...] = ("cutting", "measure", "place_part", "screwing")
     min_cutoff: float = 1.0
     beta: float = 0.05
+    # Hand features from whole-body pose (21 points per hand): per hand its centre
+    # relative to the wrist, finger spread (fingertips to hand root) and whether seen.
+    hands: bool = False
     _filter: OneEuroFilter = field(init=False)
     _prev_wrists: tuple[float, np.ndarray] | None = field(init=False, default=None)
 
@@ -234,6 +237,8 @@ class SkeletonFeatureExtractor:
         names += ["angle_l_elbow", "angle_r_elbow", "angle_l_shoulder", "angle_r_shoulder",
                   "vel_l_wrist", "vel_r_wrist", "dist_wrists", "dist_tool", "tool_conf"]
         names += [f"tool_{t}" for t in self.tool_labels]
+        if self.hands:
+            names += [f"hand_{s}_{f}" for s in ("l", "r") for f in ("dx", "dy", "spread", "seen")]
         return names
 
     @property
@@ -241,8 +246,13 @@ class SkeletonFeatureExtractor:
         return len(self.feature_names)
 
     def update(self, pose: PoseFrame, tool_label: str | None = None, tool_conf: float = 0.0,
-               tool_box: tuple[float, float, float, float] | None = None) -> tuple[np.ndarray, np.ndarray]:
-        """Returns (features, mask): features have NaN where unknown, mask is 1 where known."""
+               tool_box: tuple[float, float, float, float] | None = None,
+               hands: dict | None = None) -> tuple[np.ndarray, np.ndarray]:
+        """Returns (features, mask): features have NaN where unknown, mask is 1 where known.
+
+        ``hands``: {"left": 21 points, "right": 21 points} ((x, y) or None), as added
+        by ``brothereye.wholebody``; only used when the extractor has ``hands=True``.
+        """
         L = self.layout
         smooth = self._filter(pose.ts, pose.xy.reshape(-1)).reshape(-1, 2)
         feats = np.full(self.size, np.nan)
@@ -269,9 +279,32 @@ class SkeletonFeatureExtractor:
         else:
             self._prev_wrists = None
         feats[k2 + 8] = float(tool_conf) if tool_label else 0.0
-        onehot = feats[k2 + 9:]
+        n_tools = len(self.tool_labels)
+        onehot = feats[k2 + 9:k2 + 9 + n_tools]
         onehot[:] = 0.0
         if tool_label in self.tool_labels:
             onehot[self.tool_labels.index(tool_label)] = 1.0
+        if self.hands:
+            self._hand_features(feats[k2 + 9 + n_tools:], smooth, norm, hands or {})
         mask = (~np.isnan(feats)).astype(np.float32)
         return feats, mask
+
+    def _hand_features(self, out: np.ndarray, smooth: np.ndarray,
+                       norm: tuple[np.ndarray, float] | None, hands: dict) -> None:
+        L = self.layout
+        for j, (side, wrist) in enumerate((("left", L.left_wrist), ("right", L.right_wrist))):
+            o = out[4 * j:4 * j + 4]
+            pts = hands.get(side) or []
+            xy = np.array([p if p is not None else (np.nan, np.nan) for p in pts], float).reshape(-1, 2)
+            seen = int(np.sum(~np.isnan(xy[:, 0]))) if len(xy) else 0
+            o[3] = 1.0 if seen >= 11 else 0.0
+            if seen < 11 or norm is None or np.isnan(smooth[wrist]).any():
+                continue                                   # dx, dy, spread stay unknown
+            scale = norm[1]
+            centre = np.nanmean(xy, axis=0)
+            o[0], o[1] = (centre - smooth[wrist]) / scale
+            if len(xy) == 21 and not np.isnan(xy[0]).any():
+                tips = xy[[4, 8, 12, 16, 20]]
+                d = np.linalg.norm(tips - xy[0], axis=1)
+                if not np.isnan(d).all():
+                    o[2] = float(np.nanmean(d)) / scale
