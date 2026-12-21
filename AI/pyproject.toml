@@ -1,0 +1,10 @@
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--cov=brothereye --cov=server --cov=training --cov-report=term-missing --cov-fail-under=90"
+
+[tool.coverage.run]
+branch = true
+source = ["brothereye", "training", "server"]
+
+[tool.coverage.report]
+skip_empty = true

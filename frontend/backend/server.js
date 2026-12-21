@@ -1669,6 +1669,14 @@ app.delete("/api/dashboard/widgets/:id", async (req, res) => {
 app.use("/api", (req, res) => res.status(404).json({ error: "Not found" }))
 app.use(errorHandler)
 
+// The test harness stops the API with an IPC message so it exits cleanly
+// (a clean exit is what lets the coverage tool write its report).
+if (process.send) {
+  process.on("message", (m) => {
+    if (m === "shutdown") process.exit(0)
+  })
+}
+
 app.listen(PORT, HOST, () => {
   console.log(`[Server] BrotherEye API listening on http://${HOST}:${PORT} (reach it through the HTTPS gateway)`)
 })

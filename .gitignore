@@ -1,5 +1,6 @@
 # Python
 .venv/
+.venv-test/
 __pycache__/
 
 # Local environment / secrets - never committed
@@ -26,3 +27,8 @@ actions_dataset/*_crops/train/**/*_dup*.jpg
 
 # Scratch output of AI/training/evaluate_holdout.py
 actions_dataset/_holdout_*/
+
+# test coverage reports
+coverage/
+.coverage
+htmlcov/
