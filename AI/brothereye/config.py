@@ -22,6 +22,15 @@ ACTION_MODEL = str(_AI  / "runs" / "action_classifier" / "weights" / "best.pt")
 TOOL_MODEL   = str(_AI  / "runs" / "tool_classifier" / "weights" / "best.pt")
 WORKFLOW_DIR = _AI / "runs" / "workflows"
 
+# Whole-body pose (RTMW-m, hands included) on the people in the station zone, on top
+# of YOLO pose tracking. ENABLE_WHOLEBODY=0 turns it off. The model is downloaded by
+# rtmlib on first use (or give a local .onnx path) - see brothereye/wholebody.py.
+WHOLEBODY_ENABLED    = os.getenv("ENABLE_WHOLEBODY", "1") == "1"
+WHOLEBODY_MODEL      = os.getenv("WHOLEBODY_MODEL",
+    "https://download.openmmlab.com/mmpose/v1/projects/rtmw/onnx_sdk/"
+    "rtmw-dw-l-m_simcc-cocktail14_270e-256x192_20231122.zip")
+WHOLEBODY_MAX_PEOPLE = int(os.getenv("WHOLEBODY_MAX_PEOPLE", "2"))
+
 POSE_CONF       = float(os.getenv("POSE_CONF", "0.35"))
 POSE_IOU        = float(os.getenv("POSE_IOU",  "0.50"))
 SEG_CONF        = float(os.getenv("SEG_CONF",  "0.25"))

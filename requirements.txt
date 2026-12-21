@@ -15,6 +15,14 @@ ultralytics>=8.2.0
 lap>=0.5.12          # used by ultralytics tracking (pose_model.track)
 numpy>=1.26.0
 
+# Whole-body pose (RTMW, hand keypoints) - optional: without them the server uses
+# YOLO keypoints only. rtmlib must be installed WITHOUT its dependencies, or it adds
+# the CPU-only onnxruntime and a second OpenCV:
+#   pip install onnxruntime-gpu==1.23.2 tqdm && pip install --no-deps rtmlib==0.0.16
+# The RTMW-m model (~130 MB) is downloaded by rtmlib on first start.
+onnxruntime-gpu>=1.23.2
+tqdm>=4.66
+
 # HTTP client (n8n webhook forwarding)
 requests>=2.31.0
 
